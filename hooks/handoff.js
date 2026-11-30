@@ -5,7 +5,7 @@
 // The note carries the id of the task it describes. A handoff outlives the work it was written
 // for, and one that is read back after the task closed contradicts the ledger in the same session
 // start that states it — so the id is what lets the next reader tell the difference.
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { COLLET, fileText, finished, listsClaims, mounted, projectModule, readEvent, root, started, withoutHidden } from './lib.js';
@@ -63,7 +63,11 @@ const body = [
 ].join('\n');
 
 try {
-  writeFileSync(path, body, 'utf8');
+  if (!existsSync(path) || !lstatSync(path).isSymbolicLink()) {
+    const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, body, 'utf8');
+    renameSync(tmp, path);
+  }
 } catch {
   /* a handoff nobody could write is not worth stopping the session for */
 }

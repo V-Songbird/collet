@@ -14,15 +14,15 @@ This page lists every setting Collet reads, with its default and effect. The REA
 
 Values live in `.collet/config.json`. After mounting, fill in the two required ones, `project` and `accept`: a task cannot open while either is a placeholder. No environment variable or secret is read by Collet's settings; the hooks use only the project directory your host names.
 
-| Name | Required | Default | What it does |
-| --- | --- | --- | --- |
-| `project` | yes | `REPLACE ME: …` | One line on what this repository is and what it runs on |
-| `conventions` | no | two `REPLACE ME` entries | Decisions that constrain what a change may look like; a leftover placeholder is dropped, and an empty list is valid |
-| `accept` | yes | `REPLACE ME: …` | The command a task closes with, unless the task names its own |
-| `ask_first` | no | absent; set by `--ask-first` | What must never happen without asking the person; the rules block and the session start state it as a fact about the project |
-| `exclude` | no | absent; set by `--exclude` | Path globs no bundle check reads, at write time or at close, such as a committed generated mirror |
-| `removed_checks` | no | absent; set by `--remove` | Bundle checks the project took out; a remount keeps them out until `--restore` |
-| `refuse_out_of_scope_writes` | no | absent; set by hand to `true` | Makes the guard refuse a write outside the open task instead of noting it. Any other value, or none, notes it. Add it while no task is open |
+| Setting | Values | What it does |
+| --- | --- | --- |
+| `project` | required; placeholder `REPLACE ME: …` | One line on what this repository is and what it runs on |
+| `conventions` | optional; default two `REPLACE ME` entries | Decisions that constrain what a change may look like; a leftover placeholder is dropped, and an empty list is valid |
+| `accept` | required; placeholder `REPLACE ME: …` | The command a task closes with, unless the task names its own |
+| `ask_first` | optional; absent by default, set by `--ask-first` | What must never happen without asking the person; the rules block and the session start state it as a fact about the project |
+| `exclude` | optional; absent by default, set by `--exclude` | Path globs no bundle check reads, at write time or at close, such as a committed generated mirror |
+| `removed_checks` | optional; absent by default, set by `--remove` | Bundle checks the project took out; a remount keeps them out until `--restore` |
+| `refuse_out_of_scope_writes` | optional; absent by default, set by hand to `true` | Makes the guard refuse a write outside the open task instead of noting it. Any other value, or none, notes it. Add it while no task is open |
 
 ## What the session is told
 

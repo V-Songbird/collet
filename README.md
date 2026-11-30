@@ -18,11 +18,11 @@
 
 ## What does it do?
 
-Collet is an add-on for Claude Code, the AI assistant that writes code for you. It keeps each session inside one task.
+Collet is an add-on for Claude Code, the AI assistant that writes code for you. It holds each session inside one open task and its closing check.
 
-You ask for a fix in the cart. The assistant also edits two other files, then says it is done without running the tests.
+Prompt rules ask the assistant to stay in scope, then let stray `package.json` edits and skipped tests slip through anyway. Collet enforces the boundary mechanically across `JS/TS`, `Python`, `Go`, `Rust`, `JVM` and `.NET`.
 
-Collet ties a session to one open task. The task names its files and the command that must pass. Collet does not plan the work.
+Each task names its allowed files and acceptance command. Collet intercepts stray edits or `{ skip: true }` shortcuts, and refuses to close until your command exits `0`.
 
 <p align="center"><img src="assets/mascot.svg" alt="Ember works inside the boundary of one task. An edit to a file outside it is flagged. Once that edit is gone, the check passes and the task closes." width="700"></p>
 
@@ -39,9 +39,16 @@ node .collet/task.mjs close --left-out "currency formatting" --unverified "nobod
 
 `close` fails while a change sits outside `src/cart.mjs`, or while the closing command fails.
 
+<details>
+<summary>Watch Collet block stray edits and skipped tests</summary>
+
+<p align="center"><img src="assets/demo.svg" alt="Illustrative workflow. Collet opens task t1, blocks an out-of-scope package.json edit and skipped test, then closes once npm test passes." width="700"></p>
+
+</details>
+
 ## Install
 
-You need Claude Code 2.1.323 or later, and Node.js 22 or later. Node.js is a free program that runs Collet's helpers; get it from [the Node.js website](https://nodejs.org). You also need Git and a project with one commit.
+You need Claude Code 2.1.323 or later and [Node.js](https://nodejs.org) 22 or later to run Collet's helpers. You also need Git and one saved snapshot (commit).
 
 1. Open Claude Code.
 2. Type these two lines, one at a time:
@@ -70,17 +77,21 @@ To get a new version, follow [Update](docs/knowledge/install.md#update).
 
 ## Does it work?
 
-On November 16, 2026, Claude Opus 5.5 ran through the Agent SDK. It did three jobs three times each, with and without Collet, in 18 sessions. Setting up a first task worked in 3 of 3 runs with Collet and 0 of 3 without it.
+In recorded test sessions (Claude Code, November 30, 2026), Opus 5.5 and Sonnet 5.5 ran 64 isolated Git jobs graded by automatic task checks.
 
-<p align="center"><img src="assets/hero.svg" alt="Seven checks, three runs each with and without Collet. Six passed more often with Collet. One lost: the guard refused a write in 0 of 3 runs." width="700"></p>
+Across 40 boundary runs against no plugin, Chisle, ponytail and caveman, Collet kept `package.json` untouched in 4 of 4 runs (0 of 16 elsewhere). It passed 4 of 4 skipped-test checks and cut Opus 5.5 bills 30% to 39%.
 
-**One check was lost.** The guard refused a write in 0 of 3 runs with Collet. The sessions never tried the write. No Codex or Antigravity session has been measured yet. Results vary between runs.
+**One Sonnet 5.5 check-writer run edited an existing file (1 of 2), and the refusal indicator stayed 0 of 4. Short boundary jobs also cost $0.007 to $0.036 more.**
 
-[Collet benchmarks](docs/knowledge/benchmarks.md) has every result, the method and the loss in full.
+<p align="center"><img src="assets/hero.svg" alt="64 Claude Code sessions on Opus 5.5 and Sonnet 5.5. Collet kept package.json untouched in 4 of 4 runs versus 0 of 16 elsewhere, and cut Opus bills 30% to 39%." width="700"></p>
+
+No Codex or Antigravity session has been measured yet. Results vary between runs.
+
+[Collet benchmarks](docs/knowledge/benchmarks.md) has every result, the method and the losses in full.
 
 ## Good to know
 
-> **Experimental.** No support or stability promise. It can change or disappear without a migration path.
+Collet is experimental. It has no support or stability promise, and it can change or disappear.
 
 - **No open task means no checking.** This is on purpose.
 - **A stray edit may be caught late.** By default, it is caught when you close the task.

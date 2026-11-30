@@ -34,7 +34,7 @@ LICENSE                  # MIT
 assets/                  # the plugin icons the manifests name, the banners, host cards, Ember scene and hero graphic the README shows
 README.md                # the front page: what it is, install, limits, results
 docs/
-└── knowledge/           # the detail pages: how it works, settings, limits, benchmarks
+└── knowledge/           # how-it-works.md, install.md, settings.md, limits.md and benchmarks.md
 skills/                  # skills read by every host
 ├── task-harness/        # mounts the harness and reports on it
 └── check-writer/        # adds a check
@@ -98,7 +98,7 @@ Validate the package for each host when you can:
 ### Pitfalls in the suite
 
 - `package.json` makes every `.js` file an ES module. CommonJS files carry `.cjs`, and `scripts/git-hooks/` has its own `package.json` that says `commonjs`, because its files are shared with other plugins.
-- `tests/eval-harness.cjs` has a twin: anneal keeps the same file as `tests/eval-harness.js`, and `templates/state.mjs` holds a copy of anneal's invisible-character pattern. Change each pair together; no test compares the two repositories.
+- `tests/eval-harness.cjs` has a twin: Anneal keeps the same file as `tests/eval-harness.js`, and `templates/state.mjs` holds a copy of Anneal's invisible-character pattern. Change each pair together; no test compares the two repositories.
 - A test helper that isolates Git config with `GIT_CONFIG_NOSYSTEM` loses Git for Windows' `core.longpaths`; pass `-c core.longpaths=true`.
 - On Node.js 22 a suite that fails outside its tests can still exit 0: a `describe` callback or an `after` hook that throws is reported but left out of the exit code.
 - Passing subprocess tests do not prove installed-host behavior. Hook discovery, trust and prompts need a session on the host.
@@ -112,7 +112,7 @@ claude plugin eval . --tag smoke --tag safety --scaffold --no-publish \
   --allow-tools Bash Edit Write --output-dir <results>
 ```
 
-Pass `--case <name>` to run one case. With no terminal, add `--trust-plugin`. Every scaffold runs `evals/price-project.sh`, which finds the plugin as the folder above `evals/`, so the target must be the whole repository. That script lists the entries the harness leaves in the workspace in `.git/info/exclude`, because collet's close-time scope check counts them; when a harness version adds an entry, add it there. The `check-admitted` and `accept-command-passes` graders are regex heuristics over the trace.
+Pass `--case <name>` to run one case. With no terminal, add `--trust-plugin`. Every scaffold runs `evals/price-project.sh`, which finds the plugin as the folder above `evals/`, so the target must be the whole repository. That script lists the entries the harness leaves in the workspace in `.git/info/exclude`, because Collet's close-time scope check counts them; when a harness version adds an entry, add it there. The `check-admitted` and `accept-command-passes` graders are regex heuristics over the trace.
 
 ---
 
