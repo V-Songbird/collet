@@ -53,7 +53,7 @@ Mounting creates `.collet/` in your project and adds a rules block to `AGENTS.md
 - **Finished is not an opinion.** Closing runs the accept command itself. A non-zero exit leaves the task open.
 - **Drift is caught at close, or refused as it happens when the project asks for that.** A write outside the open task goes ahead with a note that names the path. `close` then fails until the task is widened or the change is undone. With `refuse_out_of_scope_writes` set to `true`, the guard refuses that write instead. The harness's own files and an edit a check catches are refused either way.
 - **The guard reads what it can read with certainty.** Write tools, patches and these shell forms: redirects, `cp`, `mv`, `rm`, `tee`, `sed -i` and the common PowerShell cmdlets. It also reads `rm -rf` on a directory.
-- **JavaScript and TypeScript imports expand the list.** Name the module that owns the behaviour, and Collet adds its relative imports, one level deep, with a reason for each. It stops after 12 added files, so check a module with more imports yourself. For other languages, derive the scope by reading the code.
+- **JavaScript, TypeScript, Python and Rust imports expand the list.** Name the module that owns the behaviour, and Collet adds its relative imports (`import`/`require`, Python `from .mod import …` and Rust `mod name;`), one level deep, with a reason for each. It stops after 12 added files, so check a module with more imports yourself. For other languages, derive the scope by reading the code.
 - **Covered means caught.** Every check ships with a planted mistake and a near miss, a lookalike it must leave alone. A failed pair is reported and never counted as coverage.
 - **Closing needs the scope held and the command green.** It first checks the changed files against the task, including untracked ones, against the Git baseline, then runs the accept command. Either half failing leaves the task open, and a check that cannot run also prevents closing.
 
@@ -75,7 +75,7 @@ Ask the session to mount the harness using your host's invocation:
 | Codex | `$task-harness` |
 | Antigravity | `/task-harness` |
 
-The skill establishes your project details, first task, scope and real acceptance command before mounting. It creates `.collet/`, adds the rules block, opens the task and reports the fixture check results. It stops before performing the task itself. Then fill in `.collet/config.json`: a task cannot be opened while the `project` line or the `accept` command is still a placeholder.
+The skill establishes your project details, first task, scope and real acceptance command before mounting. It creates `.collet/`, fills in `.collet/config.json`, adds the rules block, opens the task and reports the fixture check results, stopping before performing the task itself. When you run `mount.mjs` directly, fill in `.collet/config.json` first: a task cannot be opened while the `project` line or the `accept` command is still a placeholder.
 
 The rules block always goes into `AGENTS.md`. It also goes into `CLAUDE.md` when that file exists, and into `.cursor/rules/collet.md` when `.cursor/` exists. The mount never creates a `CLAUDE.md`. A `CLAUDE.md` that imports `AGENTS.md` with an `@AGENTS.md` or `@./AGENTS.md` line outside a code block or code span gets no copy, because it already loads the block from there. A block an earlier mount left in it is emptied down to its markers, and the text around them is kept.
 

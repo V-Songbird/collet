@@ -885,3 +885,24 @@ test('a guard log that cannot be read leaves the close and its output as they we
   assert.match(closed.stdout, /task t1 closed\./);
   assert.equal(closed.stderr, '');
 });
+
+test('expandScope closes over Python relative imports and Rust mod declarations one level deep', () => {
+  const root = ready({
+    'pkg/__init__.py': '',
+    'pkg/service.py': 'from .helpers import normalize\nfrom .models import User\n',
+    'pkg/helpers.py': 'def normalize(x): return x\n',
+    'pkg/models/__init__.py': 'class User: pass\n',
+    'src/lib.rs': 'pub mod parser;\nmod internal;\n',
+    'src/parser.rs': 'pub fn parse() {}\n',
+    'src/internal/mod.rs': 'pub fn run() {}\n',
+  });
+  const py = task(root, ['add', '--title', 'py-scope', '--why', 'w', '--scope', 'pkg/service.py']);
+  assert.equal(py.status, 0, py.stderr);
+  assert.match(py.stdout, /pkg\/helpers\.py {2}\(imported by pkg\/service\.py\)/);
+  assert.match(py.stdout, /pkg\/models\/__init__\.py {2}\(imported by pkg\/service\.py\)/);
+
+  const rs = task(root, ['widen', '--add', 'src/lib.rs', '--why', 'rust lib']);
+  assert.equal(rs.status, 0, rs.stderr);
+  assert.match(rs.stdout, /src\/parser\.rs {2}\(imported by src\/lib\.rs\)/);
+  assert.match(rs.stdout, /src\/internal\/mod\.rs {2}\(imported by src\/lib\.rs\)/);
+});

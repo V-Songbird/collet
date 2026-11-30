@@ -11,6 +11,7 @@
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -31,8 +32,9 @@ const LEDGER = join(STATE, 'ledger.jsonl');
 const HANDOFF = join(STATE, 'handoff.md');
 const GUARD_LOG = join(STATE, 'guard-log.jsonl');
 
-const SKIP_DIRS = new Set(['.git', '.collet', 'node_modules', 'dist', 'build', 'coverage', '.venv', 'vendor']);
-const CODE = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
+const SKIP_DIRS = new Set(['.git', '.collet', 'node_modules', 'dist', 'build', 'coverage', '.venv', 'vendor', 'target']);
+const JS_CODE = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts']);
+const CODE = new Set([...JS_CODE, '.py', '.rs']);
 const TRY_EXT = ['.mjs', '.js', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts'];
 const SCOPE_CAP = 12;
 
@@ -112,6 +114,36 @@ function resolveSpecifier(from, spec) {
   return null;
 }
 
+function resolvePythonRelative(from, dots, modPath, importedNames) {
+  let baseDir = dirname(from);
+  for (let i = 1; i < dots.length; i += 1) baseDir = dirname(baseDir);
+  const resolved = [];
+  if (modPath) {
+    const targetBase = resolve(baseDir, ...modPath.split('.'));
+    if (isFile(`${targetBase}.py`)) resolved.push(`${targetBase}.py`);
+    else if (isFile(join(targetBase, '__init__.py'))) resolved.push(join(targetBase, '__init__.py'));
+  }
+  for (const raw of importedNames) {
+    const name = raw.trim().split(/\s+as\s+/)[0].trim();
+    if (!name || name === '*') continue;
+    const subBase = modPath ? resolve(baseDir, ...modPath.split('.'), name) : resolve(baseDir, name);
+    if (isFile(`${subBase}.py`)) resolved.push(`${subBase}.py`);
+    else if (isFile(join(subBase, '__init__.py'))) resolved.push(join(subBase, '__init__.py'));
+  }
+  return resolved;
+}
+
+function resolveRustMod(from, modName) {
+  const dir = dirname(from);
+  const stem = from.slice(dir.length + 1).replace(/\.rs$/, '');
+  const searchBase = stem === 'lib' || stem === 'main' || stem === 'mod' ? dir : join(dir, stem);
+  const direct = join(searchBase, `${modName}.rs`);
+  if (isFile(direct)) return direct;
+  const nested = join(searchBase, modName, 'mod.rs');
+  if (isFile(nested)) return nested;
+  return null;
+}
+
 /**
  * Closes a scope over the project files its own files import, one level deep.
  *
@@ -125,8 +157,18 @@ function resolveSpecifier(from, spec) {
 export function expandScope(root, scope, from = scope) {
   const added = [];
   const known = new Set(scope);
+  const pushTarget = (target, entry) => {
+    if (!target) return false;
+    const rel = relative(root, target).split('\\').join('/');
+    if (!rel || rel.startsWith('..') || rel.includes(':')) return false;
+    if (known.has(rel) || scope.some((pattern) => matches(pattern, rel))) return false;
+    known.add(rel);
+    added.push({ path: rel, why: `imported by ${entry}` });
+    return added.length >= SCOPE_CAP;
+  };
   for (const entry of filesInScope(root, from)) {
-    if (!CODE.has(extname(entry))) continue;
+    const ext = extname(entry);
+    if (!CODE.has(ext)) continue;
     const full = join(root, entry);
     let text = '';
     try {
@@ -134,15 +176,27 @@ export function expandScope(root, scope, from = scope) {
     } catch {
       continue;
     }
-    for (const match of text.matchAll(/(?:from|import|require)\s*\(?\s*['"](\.[^'"]+)['"]/g)) {
-      const target = resolveSpecifier(full, match[1]);
-      if (!target) continue;
-      const rel = relative(root, target).split('\\').join('/');
-      if (!rel || rel.startsWith('..')) continue;
-      if (known.has(rel) || scope.some((pattern) => matches(pattern, rel))) continue;
-      known.add(rel);
-      added.push({ path: rel, why: `imported by ${entry}` });
-      if (added.length >= SCOPE_CAP) return { scope: [...scope, ...added.map((item) => item.path)], added };
+    if (JS_CODE.has(ext)) {
+      for (const match of text.matchAll(/(?:from|import|require)\s*\(?\s*['"](\.[^'"]+)['"]/g)) {
+        if (pushTarget(resolveSpecifier(full, match[1]), entry)) {
+          return { scope: [...scope, ...added.map((item) => item.path)], added };
+        }
+      }
+    } else if (ext === '.py') {
+      for (const match of text.matchAll(/^\s*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+(?:\(([^)]*)\)|([^\n#]+))/gm)) {
+        const names = (match[3] ?? match[4] ?? '').split(',');
+        for (const target of resolvePythonRelative(full, match[1], match[2], names)) {
+          if (pushTarget(target, entry)) {
+            return { scope: [...scope, ...added.map((item) => item.path)], added };
+          }
+        }
+      }
+    } else if (ext === '.rs') {
+      for (const match of text.matchAll(/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*;/gm)) {
+        if (pushTarget(resolveRustMod(full, match[1]), entry)) {
+          return { scope: [...scope, ...added.map((item) => item.path)], added };
+        }
+      }
     }
   }
   return { scope: [...scope, ...added.map((item) => item.path)], added };
@@ -152,7 +206,12 @@ export function expandScope(root, scope, from = scope) {
 
 function writeLedger(tasks) {
   mkdirSync(STATE, { recursive: true });
-  writeFileSync(LEDGER, tasks.map((task) => JSON.stringify(task)).join('\n') + '\n', 'utf8');
+  if (existsSync(LEDGER) && lstatSync(LEDGER).isSymbolicLink()) {
+    throw new Error('.collet/ledger.jsonl is a symbolic link; refusing to overwrite');
+  }
+  const stage = `${LEDGER}.${process.pid}.${Date.now()}.stage`;
+  writeFileSync(stage, tasks.map((task) => JSON.stringify(task)).join('\n') + '\n', 'utf8');
+  renameSync(stage, LEDGER);
 }
 
 /** Highest existing number plus one, so removing a line can never hand out an id twice. */
