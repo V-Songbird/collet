@@ -1,6 +1,6 @@
 {
   "name": "collet",
-  "version": "0.8.7-alpha",
+  "version": "0.8.8-alpha",
   "description": "Mechanical task boundaries and proven checks for Claude Code, Codex and Antigravity: locks edits to one open task's files, blocks skipped tests across 6 languages, and requires a green accept command.",
   "author": {
     "name": "Victor Villegas",
