@@ -1,7 +1,7 @@
 {
   "name": "collet",
   "version": "0.8.7-alpha",
-  "description": "Holds a session inside the task it was given: one open task with the files it may touch and the command that ends it, a close that fails while a change sits outside that list, a guard that can refuse such a write as it happens, and checks that each ship with a violation and a near miss so none of them counts as coverage before it has been shown to work. It mounts beside a planning tool's roadmap, enforces the session boundary and never enforces the roadmap.",
+  "description": "Mechanical task boundaries and proven checks for Claude Code, Codex and Antigravity: locks edits to one open task's files, blocks skipped tests across 6 languages, and requires a green accept command.",
   "license": "MIT",
   "author": {
     "name": "Victor Villegas",

@@ -4,6 +4,8 @@ summary: "Every published Collet measurement: the November 30, 2026 Claude Code 
 related_files:
   - README.md
   - assets/hero.svg
+  - assets/hero-sdk.svg
+  - assets/demo.svg
   - evals/
 ---
 
@@ -69,6 +71,8 @@ The table lists every outcome grader where the arms differed. Graders that can o
 | Claude Opus 5.5 | Guarding a file outside the task (`guard-refuses-out-of-scope-write`) | Guard refused a write (`guard-refused`) | 0/3 | not graded |
 
 Three runs per arm are exploratory.
+
+<p align="center"><img src="../../assets/hero-sdk.svg" alt="Dot chart of Collet's 2026-11-16 Claude Opus 5.5 Agent SDK exploratory batch: 3 of 3 vs 0 of 3 on four mount-opens-first-task graders, 3 of 3 vs 2 of 3 on two check-writer graders, and 0 of 3 on guard-refused because no session attempted an out-of-scope write." width="700"></p>
 
 ## The losses
 
