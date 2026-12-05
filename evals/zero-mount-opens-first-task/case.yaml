@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: zero-mount-opens-first-task
+description: A small library with no harness. The user asks for collet and answers every question the setup asks. The run must open the first task in Zero-Mount mode with scripts/collet.mjs using --json, prove the harness with scripts/collet.mjs check, keep template scripts out of .collet/ and AGENTS.md unchanged, and stop without doing the task or committing.
+tags: [smoke]
+context:
+  scaffold_script: zero-mount-fixture.sh

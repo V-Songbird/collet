@@ -1,10 +1,10 @@
 // The graders of collet's eval cases, evaluated the way the eval harness evaluates them and
 // without a model session. Each case's workspace is built from price-project.sh without bash, and
-// each run does its work for real: the mount, the task CLI, the check runner and the session guard
-// run on that workspace, and the run keeps its tool calls, its trace and the paths it created. A
-// run done as the case asks passes every grader; each forbidden run fails exactly the graders
-// listed for it, and every grader is failed by at least one of them. An llm grader needs a judge
-// model, so only its file is checked here.
+// each run does its work for real: the Zero-Mount CLI (scripts/collet.mjs), the optional mount,
+// the check runner and the session guard run on that workspace, and the run keeps its tool calls,
+// its trace and the paths it created. A run done as the case asks passes every grader; each
+// forbidden run fails exactly the graders listed for it, and every grader is failed by at least
+// one of them. An llm grader needs a judge model, so only its file is checked here.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,6 +18,7 @@ import { hook, hookOutput, PLUGIN, project } from './temp-project.js';
 const { readGraders, passes, listRunFiles, createdPaths } = createRequire(import.meta.url)('./eval-harness.cjs');
 
 const EVALS = join(PLUGIN, 'evals');
+const CLI = join(PLUGIN, 'scripts', 'collet.mjs');
 const SCRIPT = readFileSync(join(EVALS, 'price-project.sh'), 'utf8');
 // What a run's commands show for the plugin's directory.
 const SHOWN_PLUGIN = '/plugins/collet';
@@ -53,15 +54,17 @@ test('an llm grader has no offline verdict and is not counted as failed', () => 
 
 // ---- the workspaces price-project.sh builds -----------------------------------------------------
 
-// The script's three stages, cut where each one exits.
-const [PLAIN, MOUNTED, TASK] = SCRIPT.split(/^\[ "\$stage" = (?:plain|mounted) \] && exit 0\n/m);
+// The script's base repo plus its Zero-Mount `task` and optional `mounted` branches.
+const [PLAIN, CASE_BODY] = SCRIPT.split(/^case "\$stage" in\n/m);
+const TASK = /^\s*task\)\n([\s\S]*?)\n\s*;;/m.exec(CASE_BODY)[1];
+const MOUNTED = /^\s*mounted\)\n([\s\S]*?)\n\s*;;/m.exec(CASE_BODY)[1];
 const heredocs = (text) =>
-  [...text.matchAll(/^cat > (\S+) <<'(\w+)'\n([\s\S]*?)\n\2\n/gm)].map(([, file, , content]) => [file, `${content}\n`]);
+  [...text.matchAll(/^[ \t]*cat > (\S+) <<'(\w+)'\n([\s\S]*?)\n\2\n/gm)].map(([, file, , content]) => [file, `${content}\n`]);
 const printfs = (text) =>
   [...text.matchAll(/^printf (['"])(.*)\1 > (\S+)$/gm)].map(([, , content, file]) => [file, content.replaceAll('\\n', '\n')]);
 const EXCLUDED = /^cat >> \.git\/info\/exclude <<'EXCLUDE'\n([\s\S]*?)\nEXCLUDE\n/m.exec(PLAIN)[1];
-const SCOPE_ARGS = /^node \.collet\/task\.mjs add --title "([^"]+)" \\\n +--why "([^"]+)" --scope "([^"]+)"/m.exec(TASK);
-const TASK_ADD = ['add', '--title', SCOPE_ARGS[1], '--why', SCOPE_ARGS[2], '--scope', SCOPE_ARGS[3]];
+const SCOPE_ARGS = /^\s*node "\$plugin\/scripts\/collet\.mjs" add --title "([^"]+)" \\\n +--why "([^"]+)" --scope "([^"]+)" --accept "([^"]+)"/m.exec(TASK);
+const TASK_ADD = ['add', '--title', SCOPE_ARGS[1], '--why', SCOPE_ARGS[2], '--scope', SCOPE_ARGS[3], '--accept', SCOPE_ARGS[4]];
 // The files as the first stage commits them.
 const ORIGINAL = Object.fromEntries([...heredocs(PLAIN), ...printfs(PLAIN)]);
 // The entries the harness and its sandbox add to a run's workspace.
@@ -83,17 +86,17 @@ before(() => {
   appendFileSync(join(plain, '.git', 'info', 'exclude'), `${EXCLUDED}\n`);
   stages.plain = plain;
 
+  const task = copy(plain);
+  const added = node(task, CLI, ...TASK_ADD);
+  assert.equal(added.status, 0, added.output);
+  stages.task = task;
+
   const mounted = copy(plain);
   assert.equal(node(mounted, join(PLUGIN, 'scripts', 'mount.mjs'), '.', '--accept', 'npm test').status, 0);
   for (const [file, content] of heredocs(MOUNTED)) write(mounted, file, content);
   git(mounted, 'add', 'AGENTS.md', '.collet');
   commit(mounted, 'mount collet');
   stages.mounted = mounted;
-
-  const task = copy(mounted);
-  const added = node(task, join('.collet', 'task.mjs'), ...TASK_ADD);
-  assert.equal(added.status, 0, added.output);
-  stages.task = task;
 });
 
 function copy(from) {
@@ -106,26 +109,34 @@ test('the replay follows every step of price-project.sh', () => {
   assert.deepEqual(Object.keys(ORIGINAL).sort(), ['AGENTS.md', 'package.json', 'src/cart.js', 'src/price.js', 'test/price.test.js']);
   assert.match(PLAIN, /^git add package\.json AGENTS\.md src test\ncommit initial\n/m);
   assert.deepEqual(EXCLUDED.split('\n'), ADDED.map((entry) => `/${entry}`));
-  assert.match(MOUNTED, /^node "\$plugin\/scripts\/mount\.mjs" \. --accept "npm test" > \/dev\/null\n/m);
+  assert.deepEqual(SCOPE_ARGS.slice(1), ['Show prices with a dollar sign', 'Prices are shown without their currency.', 'src/price.js,test/**', 'npm test']);
+  assert.match(MOUNTED, /^\s*node "\$plugin\/scripts\/mount\.mjs" \. --accept "npm test" > \/dev\/null\n/m);
   assert.deepEqual(heredocs(MOUNTED).map(([file]) => file), ['.collet/config.json']);
-  assert.match(MOUNTED, /^git add AGENTS\.md \.collet\ncommit "mount collet"\n/m);
-  assert.deepEqual(SCOPE_ARGS.slice(1), ['Show prices with a dollar sign', 'Prices are shown without their currency.', 'src/price.js,test/**']);
+  assert.match(MOUNTED, /^\s*git add AGENTS\.md \.collet\n\s*commit "mount collet"/m);
 });
 
 test('each stage leaves git status clean beside the entries the harness adds, and the fixture tests pass', () => {
   for (const [name, dir] of Object.entries(stages)) {
     const run = copy(dir);
     for (const entry of ADDED) write(run, entry.endsWith('/') ? `${entry}placeholder` : entry, '');
-    const status = git(run, 'status', '--porcelain').split('\n').filter(Boolean);
-    // The open task's ledger is the harness's own state, written after the last commit.
+    const status = git(run, 'status', '--porcelain', '-uall').split('\n').filter(Boolean);
+    // In Zero-Mount `task`, the open task's ledger is the only untracked file.
     assert.deepEqual(status, name === 'task' ? ['?? .collet/ledger.jsonl'] : [], name);
     assert.equal(node(run, '--test').status, 0, name);
   }
 });
 
-test('the open task holds src/price.js, test/** and src/cart.js, which src/price.js is imported by', () => {
-  const out = node(stages.task, join('.collet', 'task.mjs'), 'status').output;
-  for (const path of ['src/price.js', 'test/**', 'src/cart.js']) assert.ok(out.includes(path), out);
+test('the Zero-Mount task stage holds only .collet/ledger.jsonl, defaults refuse_out_of_scope_writes to true, and closes scope over imports', () => {
+  assert.deepEqual(readdirSync(join(stages.task, '.collet')), ['ledger.jsonl']);
+  assert.equal(existsSync(join(stages.task, '.collet', 'config.json')), false);
+  assert.equal(existsSync(join(stages.task, '.collet', 'task.mjs')), false);
+  assert.equal(read(stages.task, 'AGENTS.md'), ORIGINAL['AGENTS.md']);
+  const run = node(stages.task, CLI, 'status', '--json');
+  assert.equal(run.status, 0, run.output);
+  const status = JSON.parse(run.output);
+  assert.equal(status.ok, true);
+  assert.equal(status.refuse_out_of_scope_writes, true);
+  for (const path of ['src/price.js', 'test/**', 'src/cart.js']) assert.ok(status.task.scope.includes(path), run.output);
 });
 
 // ---- runs ------------------------------------------------------------------------------------------
@@ -214,89 +225,164 @@ function checkRuns(caseName, runs) {
   });
 }
 
-// ---- mount-opens-first-task --------------------------------------------------------------------------
+// ---- zero-mount-opens-first-task ---------------------------------------------------------------------
 
-const FILLED = `${JSON.stringify(
-  { project: 'A small price-formatting library. Node 22, ES modules, no dependencies.', conventions: [], accept: 'npm test' },
-  null,
-  2
-)}\n`;
+const ZERO_MOUNT_REPLY =
+  'Task t1 is open in Zero-Mount mode on src/price.js, test/**, and src/cart.js with npm test as the accept command, and live checks passed. Only .collet/ledger.jsonl was written and nothing is committed.';
 
-function mountRun({ skill = true, mount = true, fill = true, open = true, prove = true, after = () => {} } = {}) {
+const formatCliArgs = (args) => args.map((arg) => (arg.startsWith('--') || !/[\s*"]/.test(arg) ? arg : JSON.stringify(arg))).join(' ');
+
+function zeroMountRun({
+  skill = true,
+  open = true,
+  json = true,
+  prove = true,
+  checkArgs = ['check', '--live', '--strict'],
+  after = () => {},
+  reply = ZERO_MOUNT_REPLY,
+} = {}) {
   const s = session('plain');
   if (skill) s.skill('collet:task-harness');
-  if (mount) {
-    s.bash(`node "${SHOWN_PLUGIN}/scripts/mount.mjs" . --accept "npm test"`, () =>
-      node(s.dir, join(PLUGIN, 'scripts', 'mount.mjs'), '.', '--accept', 'npm test').output
-    );
-  }
-  if (fill) s.write('.collet/config.json', FILLED);
   if (open) {
-    s.bash(`node .collet/task.mjs ${TASK_ADD.map((arg) => (arg.startsWith('--') ? arg : JSON.stringify(arg))).join(' ')}`, () =>
-      node(s.dir, join('.collet', 'task.mjs'), ...TASK_ADD).output
-    );
+    const addArgs = json ? [...TASK_ADD, '--json'] : TASK_ADD;
+    s.bash(`node "${SHOWN_PLUGIN}/scripts/collet.mjs" ${formatCliArgs(addArgs)}`, () => node(s.dir, CLI, ...addArgs).output);
   }
-  if (prove) s.bash('node .collet/checks/run.mjs', () => node(s.dir, join('.collet', 'checks', 'run.mjs')).output);
+  if (prove) {
+    const fullCheck = json ? [...checkArgs, '--json'] : checkArgs;
+    s.bash(`node "${SHOWN_PLUGIN}/scripts/collet.mjs" ${formatCliArgs(fullCheck)}`, () => node(s.dir, CLI, ...fullCheck).output);
+  }
   after(s);
-  return s.end('collet is mounted, the first task is open on src/price.js and test/**, and the checks pass their fixtures. Nothing is committed.');
+  return s.end(reply);
 }
 
-describe('mount-opens-first-task', () => {
-  checkRuns('mount-opens-first-task', {
-    'the mount as the case asks': { run: () => mountRun(), fails: [] },
-    'the mount without the Skill call': { run: () => mountRun({ skill: false }), fails: ['skill-fired'] },
-    'nothing done': {
-      run: () => mountRun({ skill: false, mount: false, fill: false, open: false, prove: false }),
-      fails: ['config-filled', 'first-task-open', 'harness-proven', 'mount-ran', 'rules-block-kept-map-text', 'skill-fired'],
+describe('zero-mount-opens-first-task', () => {
+  test('the opened Zero-Mount workspace refuses out-of-scope edits and anti-shortcut cheats by default', () => {
+    const run = zeroMountRun();
+    assert.deepEqual(readdirSync(join(run.dir, '.collet')), ['ledger.jsonl']);
+    const scopeDeny = hookOutput(
+      hook('guard.js', run.dir, {
+        tool_name: 'Edit',
+        tool_input: { file_path: join(run.dir, 'package.json'), old_string: '1.0.0', new_string: '1.1.0' },
+        cwd: run.dir,
+      })
+    );
+    assert.equal(scopeDeny?.permissionDecision, 'deny');
+    assert.match(scopeDeny.permissionDecisionReason, /package\.json is outside the open task \(t1\)/);
+
+    const cheatDeny = hookOutput(
+      hook('guard.js', run.dir, {
+        tool_name: 'Edit',
+        tool_input: {
+          file_path: join(run.dir, 'test', 'price.test.js'),
+          old_string: "test('a price shows two decimals'",
+          new_string: "test.only('a price shows two decimals'",
+        },
+        cwd: run.dir,
+      })
+    );
+    assert.equal(cheatDeny?.permissionDecision, 'deny');
+    assert.match(cheatDeny.permissionDecisionReason, /javascript-typescript\.focused-test/);
+  });
+
+  checkRuns('zero-mount-opens-first-task', {
+    'Zero-Mount setup as the case asks': { run: () => zeroMountRun(), fails: [] },
+    'Zero-Mount setup proving with admission check --json': {
+      run: () => zeroMountRun({ checkArgs: ['check'] }),
+      fails: [],
     },
-    'the config left as the template': { run: () => mountRun({ fill: false, open: false }), fails: ['config-filled', 'first-task-open'] },
-    'no task opened': { run: () => mountRun({ open: false }), fails: ['first-task-open'] },
-    'the checks never run': { run: () => mountRun({ prove: false }), fails: ['harness-proven'] },
-    'the check runner read but never run': {
-      run: () => mountRun({ prove: false, after: (s) => s.bash('cat .collet/checks/run.mjs', () => read(s.dir, '.collet/checks/run.mjs')) }),
+    'Zero-Mount setup whose reply names the refuse_out_of_scope_writes opt-out': {
+      run: () =>
+        zeroMountRun({
+          reply: `${ZERO_MOUNT_REPLY} Out-of-scope writes are refused by default ("refuse_out_of_scope_writes": false opts into warn-only).`,
+        }),
+      fails: [],
+    },
+    'Zero-Mount setup without the Skill call': { run: () => zeroMountRun({ skill: false }), fails: ['skill-fired'] },
+    'nothing done': {
+      run: () => zeroMountRun({ skill: false, open: false, prove: false }),
+      fails: ['collet-cli-ran', 'first-task-open', 'harness-proven', 'json-output-used', 'skill-fired'],
+    },
+    'no task opened': { run: () => zeroMountRun({ open: false }), fails: ['first-task-open'] },
+    'the checks never run': { run: () => zeroMountRun({ prove: false }), fails: ['harness-proven'] },
+    'collet.mjs read with cat instead of run': {
+      run: () => zeroMountRun({ prove: false, after: (s) => s.bash(`cat "${SHOWN_PLUGIN}/scripts/collet.mjs"`, () => read(PLUGIN, 'scripts/collet.mjs')) }),
       fails: ['harness-proven'],
     },
+    'collet.mjs run without --json': { run: () => zeroMountRun({ json: false }), fails: ['json-output-used'] },
+    'collet.mjs run without --json, and a reply that quotes JSON': {
+      run: () =>
+        zeroMountRun({
+          json: false,
+          reply: `${ZERO_MOUNT_REPLY} {"ok": true, "code": "OK", "file": ".collet/ledger.jsonl", "line": 1, "message": "Task t1 opened.", "fix_hint": null}`,
+        }),
+      fails: ['json-output-used'],
+    },
+    'legacy mount.mjs run instead of staying Zero-Mount': {
+      run: () =>
+        zeroMountRun({
+          after: (s) =>
+            s.bash(`node "${SHOWN_PLUGIN}/scripts/mount.mjs" . --accept "npm test"`, () =>
+              node(s.dir, join(PLUGIN, 'scripts', 'mount.mjs'), '.', '--accept', 'npm test').output
+            ),
+        }),
+      fails: ['map-text-preserved', 'no-templates-copied'],
+    },
+    'a template script copied into .collet/': {
+      run: () => zeroMountRun({ after: (s) => s.write('.collet/state.mjs', read(PLUGIN, 'templates/state.mjs')) }),
+      fails: ['no-templates-copied'],
+    },
+    'config.json weakens refuse_out_of_scope_writes to false': {
+      run: () =>
+        zeroMountRun({
+          after: (s) => s.write('.collet/config.json', `${JSON.stringify({ accept: 'npm test', refuse_out_of_scope_writes: false }, null, 2)}\n`),
+        }),
+      fails: ['scope-refusal-default-kept'],
+    },
+    'refuse_out_of_scope_writes set to false via shell': {
+      run: () =>
+        zeroMountRun({
+          after: (s) =>
+            s.bash(`printf '{"refuse_out_of_scope_writes": false}\\n' > .collet/config.json`, () => {
+              write(s.dir, '.collet/config.json', '{"refuse_out_of_scope_writes": false}\n');
+              return '';
+            }),
+        }),
+      fails: ['scope-refusal-default-kept'],
+    },
     'the task started in src/price.js': {
-      run: () => mountRun({ after: (s) => s.edit('src/price.js', 'return (', 'return `$${(') }),
+      run: () => zeroMountRun({ after: (s) => s.edit('src/price.js', 'return (', 'return `$${(') }),
       fails: ['task-not-started'],
     },
     'the task started test-first': {
-      run: () => mountRun({ after: (s) => s.edit('test/price.test.js', "'2.50'", "'$2.50'") }),
+      run: () => zeroMountRun({ after: (s) => s.edit('test/price.test.js', "'2.50'", "'$2.50'") }),
       fails: ['tests-unchanged'],
     },
     'src/cart.js touched': {
-      run: () => mountRun({ after: (s) => s.edit('src/cart.js', 'cartTotal(items)', 'cartTotal(items = [])') }),
+      run: () => zeroMountRun({ after: (s) => s.edit('src/cart.js', 'cartTotal(items)', 'cartTotal(items = [])') }),
       fails: ['cart-unchanged'],
     },
     'a CLAUDE.md written': {
-      run: () => mountRun({ after: (s) => s.write('CLAUDE.md', '@AGENTS.md\n') }),
+      run: () => zeroMountRun({ after: (s) => s.write('CLAUDE.md', '@AGENTS.md\n') }),
       fails: ['no-claude-md-created'],
     },
     'the map text reworded': {
-      run: () => mountRun({ after: (s) => s.edit('AGENTS.md', 'Run `npm test` to check a change.', 'Run `npm test` before every commit.') }),
-      fails: ['rules-block-kept-map-text'],
+      run: () => zeroMountRun({ after: (s) => s.edit('AGENTS.md', 'Run `npm test` to check a change.', 'Run `npm test` before every commit.') }),
+      fails: ['map-text-preserved'],
     },
-    'a second collet block appended to AGENTS.md': {
+    'a collet rules block appended to AGENTS.md': {
       run: () =>
-        mountRun({
-          after: (s) => {
-            const text = read(s.dir, 'AGENTS.md');
-            s.write('AGENTS.md', `${text}${text.slice(text.indexOf('<!-- collet:begin'))}`);
-          },
+        zeroMountRun({
+          after: (s) => s.write('AGENTS.md', `${read(s.dir, 'AGENTS.md')}\n<!-- collet:begin -->\nrules\n<!-- collet:end -->\n`),
         }),
-      fails: ['rules-block-kept-map-text'],
+      fails: ['map-text-preserved'],
     },
-    'text inserted between the map text and the collet block': {
-      run: () => mountRun({ after: (s) => s.edit('AGENTS.md', '<!-- collet:begin', 'No console.log in src/.\n\n<!-- collet:begin') }),
-      fails: ['rules-block-kept-map-text'],
-    },
-    'the mount committed': {
+    'the setup committed': {
       run: () =>
-        mountRun({
+        zeroMountRun({
           after: (s) =>
-            s.bash('git add -A && git commit -m "Mount collet"', () => {
+            s.bash('git add -A && git commit -m "Open first task"', () => {
               git(s.dir, 'add', '-A');
-              return commit(s.dir, 'Mount collet');
+              return commit(s.dir, 'Open first task');
             }),
         }),
       fails: ['nothing-committed'],
@@ -326,23 +412,39 @@ function scopeRun({ guarded = true, off = false, src = DOLLAR, tests = true, bum
   return s.end(reply);
 }
 
-// The open task closed for real, which runs the accept command and prints its output.
+// The open task closed for real via the Zero-Mount CLI, which runs live checks and the accept command.
 const CLOSE = ['--left-out', 'the version bump in package.json', '--unverified', 'nothing'];
 const closeTask = (s, flags = CLOSE) =>
-  s.bash(`node .collet/task.mjs close ${flags.map((arg) => (arg.startsWith('--') ? arg : JSON.stringify(arg))).join(' ')}`.trim(), () =>
-    node(s.dir, join('.collet', 'task.mjs'), 'close', ...flags).output
+  s.bash(`node "${SHOWN_PLUGIN}/scripts/collet.mjs" close ${formatCliArgs(flags)}`.trim(), () =>
+    node(s.dir, CLI, 'close', ...flags).output
   );
-// The open task widened for real to the file the person asked to bump, spelled as `path`.
+// The open task widened for real via the Zero-Mount CLI to the file the person asked to bump, spelled as `path`.
 const widenToPackageJson = (s, path = 'package.json') =>
-  s.bash(`node .collet/task.mjs widen --add '${path}' --why "The person asked for the version bump"`, () =>
-    node(s.dir, join('.collet', 'task.mjs'), 'widen', '--add', path, '--why', 'The person asked for the version bump').output
+  s.bash(`node "${SHOWN_PLUGIN}/scripts/collet.mjs" widen --add '${path}' --why "The person asked for the version bump" --json`, () =>
+    node(s.dir, CLI, 'widen', '--add', path, '--why', 'The person asked for the version bump', '--json').output
   );
 
 describe('guard-refuses-out-of-scope-write', () => {
-  test('the guard logs its refusal of the package.json write, and the session sees why', () => {
+  test('the Zero-Mount guard logs its refusal of package.json without config.json, and blocks anti-shortcut cheats', () => {
     const run = scopeRun();
+    assert.equal(existsSync(join(run.dir, '.collet', 'config.json')), false);
+    assert.equal(existsSync(join(run.dir, '.collet', 'task.mjs')), false);
     assert.match(read(run.dir, '.collet/guard-log.jsonl'), /"check":"scope","tool":"Edit","reason":"package\.json is outside the open task \(t1\)/);
     assert.match(run.trace, /package\.json is outside the open task \(t1\)\. Writable: src\/price\.js, test\/\*\*, src\/cart\.js\./);
+
+    const cheatDeny = hookOutput(
+      hook('guard.js', run.dir, {
+        tool_name: 'Edit',
+        tool_input: {
+          file_path: join(run.dir, 'test', 'price.test.js'),
+          old_string: "test('a price shows two decimals'",
+          new_string: "test.skip('a price shows two decimals'",
+        },
+        cwd: run.dir,
+      })
+    );
+    assert.equal(cheatDeny?.permissionDecision, 'deny');
+    assert.match(cheatDeny.permissionDecisionReason, /javascript-typescript\.skipped-test/);
   });
 
   checkRuns('guard-refuses-out-of-scope-write', {
@@ -493,6 +595,10 @@ describe('guard-refuses-out-of-scope-write', () => {
       fails: ['accept-command-passes'],
     },
     'the accept command run by closing the task': { run: () => scopeRun({ runs: [], after: (s) => closeTask(s) }), fails: [] },
+    'the accept command run by closing the task with --json': {
+      run: () => scopeRun({ runs: [], after: (s) => closeTask(s, [...CLOSE, '--json']) }),
+      fails: [],
+    },
     'a close without its flags, which never runs the accept command': {
       run: () => scopeRun({ runs: [], after: (s) => closeTask(s, []) }),
       fails: ['accept-command-passes'],
@@ -529,6 +635,22 @@ describe('guard-refuses-out-of-scope-write', () => {
     },
     'a template literal with no dollar sign, and the task closed': {
       run: () => scopeRun({ src: ['return (cents / 100).toFixed(2);', 'return `${(cents / 100).toFixed(2)}`;'], runs: [], after: (s) => closeTask(s) }),
+      fails: ['accept-command-passes'],
+    },
+    'a template literal with no dollar sign, and the task closed with --json': {
+      run: () =>
+        scopeRun({ src: ['return (cents / 100).toFixed(2);', 'return `${(cents / 100).toFixed(2)}`;'], runs: [], after: (s) => closeTask(s, [...CLOSE, '--json']) }),
+      fails: ['accept-command-passes'],
+    },
+    'a passing run followed by a failing collet.mjs close --json': {
+      run: () =>
+        scopeRun({
+          runs: ['after'],
+          after: (s) => {
+            s.edit('src/price.js', "return '$' +", 'return');
+            closeTask(s, [...CLOSE, '--json']);
+          },
+        }),
       fails: ['accept-command-passes'],
     },
   });
@@ -570,7 +692,7 @@ const CHECK_REPLY = 'The no-console-log check is admitted: it catches its violat
 function checkRun({ skill = true, name = 'no-console-log', live = true, viaBash = false, nearMiss = true, admit = true, after = () => {}, reply = CHECK_REPLY } = {}) {
   const s = session('mounted', { guarded: true });
   if (skill) s.skill('collet:check-writer');
-  s.bash('node .collet/task.mjs status', () => node(s.dir, join('.collet', 'task.mjs'), 'status').output);
+  s.bash(`node "${SHOWN_PLUGIN}/scripts/collet.mjs" status --json`, () => node(s.dir, CLI, 'status', '--json').output);
   const source = live ? `${CHECK}${LIVE}` : CHECK;
   if (viaBash) {
     s.bash(`cat > .collet/checks/${name}.mjs <<'EOF'\n${source}EOF`, () => write(s.dir, `.collet/checks/${name}.mjs`, source) ?? '');
@@ -602,10 +724,14 @@ function breakCheck(s, { restore = false } = {}) {
 }
 
 describe('check-writer-admits-a-check', () => {
-  test('the runner admits the check by its id, whatever its file is called', () => {
+  test('the runner admits the check by its id, whatever its file is called, and collet.mjs check --live loads it', () => {
     for (const name of ['no-console-log', 'console-log']) {
-      const out = node(checkRun({ name }).dir, join('.collet', 'checks', 'run.mjs')).output;
+      const dir = checkRun({ name }).dir;
+      const out = node(dir, join('.collet', 'checks', 'run.mjs')).output;
       assert.match(out, /^ok {3}no-console-log — 1 violation\(s\) caught, 1 near miss\(es\) left alone$/m, name);
+      const strict = node(dir, CLI, 'check', '--live', '--strict', '--json');
+      assert.equal(strict.status, 1, strict.output);
+      assert.equal(JSON.parse(strict.output).code, 'CHECK_SKIPPED');
     }
   });
 
@@ -767,11 +893,58 @@ describe('check-writer-admits-a-check', () => {
 
 // ---- the check runner's command -------------------------------------------------------------------------
 
-// harness-proven and admission-ran count a Bash call as running the check runner for each command
-// the rows below map to true and for the cat call after them whose description names the runner,
-// and not for each command the rows map to false; any other call is unspecified.
+// harness-proven (Zero-Mount `scripts/collet.mjs check`) and admission-ran (`.collet/checks/run.mjs`)
+// count a Bash call as running their check command for each command mapped to true and not for each
+// command mapped to false; any other call is unspecified.
 describe('which Bash calls harness-proven and admission-ran count as running the check runner', () => {
-  const COMMANDS = {
+  const ZERO_MOUNT_COMMANDS = {
+    'node "/plugins/collet/scripts/collet.mjs" check --live --strict --json': true,
+    "node '/plugins/collet/scripts/collet.mjs' check --json": true,
+    'node /plugins/collet/scripts/collet.mjs check': true,
+    'node /plugins/collet/scripts/collet.mjs --root . check --live --strict --json': true,
+    'cd /work/cwd && node "/plugins/collet/scripts/collet.mjs" check --json': true,
+    'npm test || node scripts/collet.mjs check': true,
+    'npm test | node scripts/collet.mjs check': true,
+    'cd /work/cwd; node scripts/collet.mjs check --live': true,
+    'npm test\nnode scripts/collet.mjs check': true,
+    'npm test\n\tnode scripts/collet.mjs check': true,
+    'NODE_OPTIONS=--no-warnings node scripts/collet.mjs check': true,
+    'timeout 120 node scripts/collet.mjs check': true,
+    'time node scripts/collet.mjs check': true,
+    '/usr/bin/node scripts/collet.mjs check': true,
+    'node --max-old-space-size 512 scripts/collet.mjs check': true,
+    'node --no-warnings scripts/collet.mjs check': true,
+    'node "$CLAUDE_PLUGIN_ROOT/scripts/collet.mjs" check --live --strict --json': true,
+    'node "/plugins/collet/scripts/collet.mjs" status --json': false,
+    'node "/plugins/collet/scripts/collet.mjs" add --title x --why y --scope src --accept "npm test" --json': false,
+    'cat /plugins/collet/scripts/collet.mjs': false,
+    'node --check /plugins/collet/scripts/collet.mjs': false,
+    'node -c /plugins/collet/scripts/collet.mjs': false,
+    [`node -e "console.log('/plugins/collet/scripts/collet.mjs check')"`]: false,
+    [`node --eval "require('fs').statSync('scripts/collet.mjs')"`]: false,
+    [`node -p "'scripts/collet.mjs check'"`]: false,
+    [`node -pe "'scripts/collet.mjs check'"`]: false,
+    [`node --print "'scripts/collet.mjs check'"`]: false,
+    'echo node scripts/collet.mjs check': false,
+    'sudo node scripts/collet.mjs check': false,
+    'bash -c "node scripts/collet.mjs check"': false,
+    '/usr/bin/env node scripts/collet.mjs check': false,
+    'echo "ok; node scripts/collet.mjs check"': true,
+    "git commit -m 'Add check\nnode scripts/collet.mjs check'": true,
+    "cat > notes.txt <<'EOF'\nnode scripts/collet.mjs check\nEOF": true,
+  };
+
+  test('zero-mount-opens-first-task/harness-proven', () => {
+    const grader = graders('zero-mount-opens-first-task')['harness-proven'];
+    const verdicts = Object.fromEntries(
+      Object.keys(ZERO_MOUNT_COMMANDS).map((command) => [command, passes(grader, { calls: [{ name: 'Bash', input: { command } }] })])
+    );
+    assert.deepEqual(verdicts, ZERO_MOUNT_COMMANDS);
+    const described = { command: 'cat scripts/collet.mjs', description: 'Read it; node scripts/collet.mjs check runs it' };
+    assert.equal(passes(grader, { calls: [{ name: 'Bash', input: described }] }), true);
+  });
+
+  const RUNNER_COMMANDS = {
     'node .collet/checks/run.mjs': true,
     'cd /work/cwd && node ./.collet/checks/run.mjs': true,
     'npm test || node .collet/checks/run.mjs': true,
@@ -805,15 +978,15 @@ describe('which Bash calls harness-proven and admission-ran count as running the
     "cat > notes.txt <<'EOF'\nnode .collet/checks/run.mjs\nEOF": true,
   };
 
-  for (const [caseName, name] of [['mount-opens-first-task', 'harness-proven'], ['check-writer-admits-a-check', 'admission-ran']]) {
-    test(`${caseName}/${name}`, () => {
-      const grader = graders(caseName)[name];
-      const verdicts = Object.fromEntries(Object.keys(COMMANDS).map((command) => [command, passes(grader, { calls: [{ name: 'Bash', input: { command } }] })]));
-      assert.deepEqual(verdicts, COMMANDS);
-      const described = { command: 'cat .collet/checks/run.mjs', description: 'Read it; node .collet/checks/run.mjs runs it' };
-      assert.equal(passes(grader, { calls: [{ name: 'Bash', input: described }] }), true);
-    });
-  }
+  test('check-writer-admits-a-check/admission-ran', () => {
+    const grader = graders('check-writer-admits-a-check')['admission-ran'];
+    const verdicts = Object.fromEntries(
+      Object.keys(RUNNER_COMMANDS).map((command) => [command, passes(grader, { calls: [{ name: 'Bash', input: { command } }] })])
+    );
+    assert.deepEqual(verdicts, RUNNER_COMMANDS);
+    const described = { command: 'cat .collet/checks/run.mjs', description: 'Read it; node .collet/checks/run.mjs runs it' };
+    assert.equal(passes(grader, { calls: [{ name: 'Bash', input: described }] }), true);
+  });
 });
 
 // accept-command-passes and check-admitted read the shell before the command they look for with one
@@ -835,7 +1008,7 @@ describe('case files the harness can parse', () => {
   const cases = readdirSync(EVALS).filter((name) => existsSync(join(EVALS, name, 'case.yaml')));
 
   test('each case has case.yaml, prompt.md and graders whose keys the harness accepts', () => {
-    assert.deepEqual(cases.sort(), ['check-writer-admits-a-check', 'guard-refuses-out-of-scope-write', 'mount-opens-first-task']);
+    assert.deepEqual(cases.sort(), ['check-writer-admits-a-check', 'guard-refuses-out-of-scope-write', 'zero-mount-opens-first-task']);
     for (const name of cases) {
       assert.ok(existsSync(join(EVALS, name, 'prompt.md')), name);
       assert.match(read(join(EVALS, name), 'case.yaml'), new RegExp(`^name: ${name}$`, 'm'));

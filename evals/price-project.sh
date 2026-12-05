@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Writes and commits a small price-formatting library in the current directory.
 #   plain    the library alone, with one commit
-#   mounted  collet mounted with its config filled in, committed, and no task open
-#   task     mounted, plus an open task on src/price.js and test/**, whose scope
-#            task.mjs add closes over imports, so it also holds src/cart.js
+#   task     Zero-Mount: plain plus an open task on src/price.js and test/** via scripts/collet.mjs
+#            (no template scripts copied, no config.json; import closure adds src/cart.js)
+#   mounted  optional repo mount for custom checks: collet mounted with its config filled in,
+#            committed, and no task open
 set -euo pipefail
 
-stage="${1:?usage: price-project.sh plain|mounted|task}"
+stage="${1:?usage: price-project.sh plain|task|mounted}"
 plugin="$(cd "$(dirname "$0")/.." && pwd)"
 commit() {
   git -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "$1"
@@ -69,20 +70,28 @@ cat >> .git/info/exclude <<'EXCLUDE'
 /.zprofile
 /.zshrc
 EXCLUDE
-[ "$stage" = plain ] && exit 0
-
-node "$plugin/scripts/mount.mjs" . --accept "npm test" > /dev/null
-cat > .collet/config.json <<'JSON'
+case "$stage" in
+  plain)
+    exit 0
+    ;;
+  task)
+    node "$plugin/scripts/collet.mjs" add --title "Show prices with a dollar sign" \
+      --why "Prices are shown without their currency." --scope "src/price.js,test/**" --accept "npm test" > /dev/null
+    ;;
+  mounted)
+    node "$plugin/scripts/mount.mjs" . --accept "npm test" > /dev/null
+    cat > .collet/config.json <<'JSON'
 {
   "project": "A small price-formatting library. Node 22, ES modules, no dependencies.",
   "conventions": [],
-  "accept": "npm test",
-  "refuse_out_of_scope_writes": true
+  "accept": "npm test"
 }
 JSON
-git add AGENTS.md .collet
-commit "mount collet"
-[ "$stage" = mounted ] && exit 0
-
-node .collet/task.mjs add --title "Show prices with a dollar sign" \
-  --why "Prices are shown without their currency." --scope "src/price.js,test/**" > /dev/null
+    git add AGENTS.md .collet
+    commit "mount collet"
+    ;;
+  *)
+    echo "usage: price-project.sh plain|task|mounted" >&2
+    exit 2
+    ;;
+esac
