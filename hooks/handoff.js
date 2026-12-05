@@ -8,7 +8,7 @@
 import { existsSync, lstatSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { COLLET, fileText, finished, listsClaims, mounted, projectModule, readEvent, root, started, withoutHidden } from './lib.js';
+import { COLLET, fileText, finished, listsClaims, mounted, PLUGIN_ROOT, projectModule, readEvent, root, started, withoutHidden } from './lib.js';
 
 const event = readEvent();
 const dir = root(event);
@@ -42,6 +42,10 @@ const scope = (task.scope ?? []).map((entry) => visible(`the scope of task ${id}
 const accept = visible(`the accept command of task ${id}`, task.accept);
 const foreman = task.foreman && visible(`the Foreman id of task ${id}`, String(task.foreman));
 
+const cli = existsSync(join(dir, COLLET, 'task.mjs'))
+  ? 'node .collet/task.mjs'
+  : `node "${join(PLUGIN_ROOT, 'scripts', 'collet.mjs')}"`;
+
 const body = [
   '# Handoff',
   '',
@@ -49,7 +53,7 @@ const body = [
   `Written ${new Date().toISOString()}${event.trigger ? ` (context ${event.trigger})` : ''}.`,
   '',
   `"${title}" is still open. Writable: ${scope.join(', ') || 'none declared'}.`,
-  `It ends when \`${accept}\` exits zero, which \`node .collet/task.mjs close\` runs.`,
+  `It ends when \`${accept}\` exits zero, which \`${cli} close\` runs.`,
   'Run `git status` and `git diff` for what has changed so far.',
   foreman
     ? `Anything claimed but not yet checked belongs in the \`unverified:\` lines of Foreman entry ${foreman}'s notes.`

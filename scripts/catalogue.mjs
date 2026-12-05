@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { eligible } from '../templates/source.mjs';
+
 const PLUGIN = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // The bundle checks' shared runtime, `.collet/source.mjs`, may carry a project's own edits, so a
@@ -27,24 +29,86 @@ export function unedited(text) {
   return SHIPPED_SOURCES.has(digest(normalized)) || digest(normalized) === digest(SOURCE_BODY);
 }
 
-export function cataloguesFor(target, editions = []) {
-  const dir = join(PLUGIN, 'catalogue');
-  const catalogues = readdirSync(dir).filter((name) => name.endsWith('.json')).sort()
-    .map((name) => JSON.parse(readFileSync(join(dir, name), 'utf8')));
-  const unknown = editions.filter((id) => !catalogues.some((item) => item.id === id));
-  if (unknown.length) {
-    throw new Error(`Unknown check edition: ${unknown.join(', ')}. Available: ${catalogues.map((item) => item.id).join(', ')}.`);
+let cachedCatalogues = null;
+
+/** Every shipped language catalogue in the plugin, cached once per process. */
+export function allCatalogues() {
+  if (!cachedCatalogues) {
+    const dir = join(PLUGIN, 'catalogue');
+    cachedCatalogues = readdirSync(dir)
+      .filter((name) => name.endsWith('.json'))
+      .sort()
+      .map((name) => JSON.parse(readFileSync(join(dir, name), 'utf8')));
   }
-  const names = readdirSync(target, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name);
-  // Detection reads root markers, including the filename globs used by project/solution files.
-  // It never walks dependency trees; a nested package can be selected with an explicit edition.
+  return cachedCatalogues;
+}
+
+/** Detect matching catalogues from root markers without throwing when none match. */
+export function detectCatalogues(target, editions = []) {
+  const catalogues = allCatalogues();
+  if (editions.length) {
+    const unknown = editions.filter((id) => !catalogues.some((item) => item.id === id));
+    if (unknown.length) {
+      throw new Error(`Unknown check edition: ${unknown.join(', ')}. Available: ${catalogues.map((item) => item.id).join(', ')}.`);
+    }
+    return catalogues.filter((item) => editions.includes(item.id));
+  }
+  let names = [];
+  try {
+    names = readdirSync(target, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
   const markerMatches = (pattern) => {
     const expression = pattern.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*');
     return names.some((name) => new RegExp(`^${expression}$`, 'i').test(name));
   };
-  const found = catalogues.filter((item) => editions.length
-    ? editions.includes(item.id)
-    : item.detect.files.some(markerMatches));
+  return catalogues.filter((item) => item.detect.files.some(markerMatches));
+}
+
+/** Convert one catalogue's classes into runnable specs, respecting optional and removed lists. */
+export function specsForCatalogue(catalogue, { enabled = [], removed = [] } = {}) {
+  const specs = [];
+  for (const item of catalogue.classes) {
+    const id = `${catalogue.id}.${item.id}`;
+    if (removed.includes(id)) continue;
+    if (item.optional && !enabled.includes(id)) continue;
+    const { title, paths, exclude, patterns, stripComments, stripStrings, perLine, detectors, remedy } = item;
+    specs.push({ id, title, paths, exclude, patterns, stripComments, stripStrings, perLine, detectors, remedy, commentSyntax: catalogue.commentSyntax });
+  }
+  return specs;
+}
+
+/**
+ * Runnable language specs for Zero-Mount execution directly from the plugin.
+ * Explicit `editions` pin the list; otherwise root markers pick the project's editions, with
+ * per-file fallback to other editions only for files no detected edition claims (polyglot repos
+ * and bare folders without root markers).
+ */
+export function zeroMountSpecs(target, { editions = [], enabled = [], removed = [], files = null } = {}) {
+  const all = allCatalogues();
+  if (editions.length) {
+    return detectCatalogues(target, editions).flatMap((cat) => specsForCatalogue(cat, { enabled, removed }));
+  }
+  const detected = detectCatalogues(target);
+  if (!detected.length) {
+    return all.flatMap((cat) => specsForCatalogue(cat, { enabled, removed }));
+  }
+  const primary = detected.flatMap((cat) => specsForCatalogue(cat, { enabled, removed }));
+  if (!Array.isArray(files) || !files.length) return primary;
+  const unclaimed = files.filter((rel) => rel && !primary.some((spec) => eligible(rel, spec.paths, spec)));
+  if (!unclaimed.length) return primary;
+  const detectedIds = new Set(detected.map((cat) => cat.id));
+  const extra = all
+    .filter((cat) => !detectedIds.has(cat.id))
+    .flatMap((cat) => specsForCatalogue(cat, { enabled, removed }))
+    .filter((spec) => unclaimed.some((rel) => eligible(rel, spec.paths, spec)));
+  return [...primary, ...extra];
+}
+
+export function cataloguesFor(target, editions = []) {
+  const catalogues = allCatalogues();
+  const found = detectCatalogues(target, editions);
   if (!found.length) {
     throw new Error(`No supported language marker found at the project root. Use --edition <id> for a nested package, or omit --checks. Available: ${catalogues.map((item) => item.id).join(', ')}.`);
   }

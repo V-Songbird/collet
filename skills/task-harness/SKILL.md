@@ -34,38 +34,46 @@ Read the project's `README.md`, manifest/test config, `AGENTS.md`/`CLAUDE.md`, `
 ## 2. Coexisting with Foreman (`ROADMAP.jsonl` or `.foreman/`)
 
 When either exists, the planning tool owns the plan and collet enforces the session boundary. Do not edit `ROADMAP.jsonl` or `.foreman/` from this skill.
-- Pass `--foreman <id>` on `task.mjs add` when working a Foreman entry (records the id on the task without changing scope).
+- Run `node "<plugin root>/scripts/collet.mjs" bind <foreman-id> [--scope "<paths>"] [--accept "<cmd>"] [--json]` to bind an open task directly to a Foreman entry (reads `ROADMAP.jsonl` without editing it; pulls `title`, `why`, `planned_touches`, and Format-2 `verify` when present), or pass `--foreman <id>` on `add`.
 - On a passing `close` of a linked task, collet prints the `roadmap.js update-status` command (`awaiting_acceptance`) and prints `--unverified` and `--left-out` for the entry's notes instead of appending to `.collet/unverified.md`. Unlinked tasks append both to `.collet/unverified.md`.
 
-## 3. Mount, configure, open, and prove
+## 3. Zero-Mount task control (default) or optional repo mount
 
 Resolve `<plugin root>` from `${CLAUDE_PLUGIN_ROOT}` on Claude Code, or `../../` from this `SKILL.md` on Codex and Antigravity. On Antigravity, always pass the user-named project root as `Cwd` on `run_command` (ask first if no project root was named).
+
+**Collet 1.0 Zero-Mount runs directly from the plugin with zero template files copied into the repository:**
+
+```bash
+node "<plugin root>/scripts/collet.mjs" add --title "..." --why "..." --scope "src/cli.mjs,test/**" --accept "<accept-command>" --json
+node "<plugin root>/scripts/collet.mjs" bind <foreman-id> --json
+node "<plugin root>/scripts/collet.mjs" status --json
+node "<plugin root>/scripts/collet.mjs" check --live --strict --json
+node "<plugin root>/scripts/collet.mjs" widen --add <path> --why "<reason>" --json
+node "<plugin root>/scripts/collet.mjs" close --left-out "..." --unverified "..." --json
+node "<plugin root>/scripts/collet.mjs" drop --why "<reason>" --json
+```
+
+All commands emit deterministic `{ ok, code, file, line, message, fix_hint }` JSON with `--json`. Only `.collet/ledger.jsonl` is written when a task is opened or bound; live anti-shortcut language checks from all 6 plugin bundles run automatically on Claude Code (`Write`/`Edit`/`MultiEdit`), Codex (`apply_patch`), and Antigravity (`write_file`/`edit_file`).
+
+**Optional legacy mount** (only when the person explicitly wants committed `.collet/` scripts, `AGENTS.md` rules block, or Claude Code `ask` rules):
 
 ```bash
 node "<plugin root>/scripts/mount.mjs" <project-directory> --accept "<accept-command>"
 ```
 
-- Add `--checks` when the bundle was chosen (and repeatable `--edition <id>` for subpackages or subsets; `--edition` requires `--checks`). If `--checks` refuses for no supported language, report that refusal and do not silently retry without `--checks`.
+- Add `--checks` when committing a language bundle (and repeatable `--edition <id>` for subpackages or subsets; `--edition` requires `--checks`). If `--checks` refuses for no supported language, report that refusal and do not silently retry without `--checks`.
 - Add `--ask-first "<item>"` per item from question 3. On Claude Code only, when `ask_first` has concrete shell commands, propose paired `Bash(...)` and `PowerShell(...)` rules, warn that headless runs stop at `ask` prompts, and pass only confirmed rules via `--ask-rule "<rule>"` (stored in project `.claude/settings.json`; never touch user settings, `.claude/settings.local.json`, Codex, or Antigravity configs).
 - `mount.mjs` writes the rules block to `AGENTS.md`, to an existing `CLAUDE.md` only when it does not import `AGENTS.md` (**never create a new `CLAUDE.md`**), and to `.cursor/rules/collet.md` when `.cursor/` exists. Re-runs refresh collet's scripts (keeping edited `.collet/source.mjs` with a notice, plus `config.json`, `unverified.md`, and existing checks) and prove checks against fixtures.
 
-Fill in `project` and `conventions` in `.collet/config.json` (tasks refuse `REPLACE ME` in `project` or `accept`), open the first task, and run proof:
-
-```bash
-node .collet/task.mjs add --title "..." --why "..." --scope "src/cli.mjs,test/**"
-node .collet/task.mjs status
-node .collet/checks/run.mjs
-```
-
-Report the exact count of bundle checks that caught their violation and passed their near miss separately from `scope`. Any failing check lands in `.collet/checks/discarded.json` (which records failure and does **not** disable the check — say setup failed if any fail).
+Report the exact count of checks that caught their violation and passed their near miss. Any failing check in a mounted repo lands in `.collet/checks/discarded.json` (which records failure and does **not** disable the check — say setup failed if any fail).
 
 ## 4. State limits and stop
 
-**Stop after mounting and proving** — do not execute the newly opened task, and state that mounted files are left uncommitted for the person to review (the first task can still close before committing them). State plainly:
-- **Session vs close coverage**: `Write`, `Edit` and `MultiEdit` run checks live; shell writes, Codex patches, Antigravity edits and notebooks are caught by the working-tree check at `close` (`--live --strict`), where missing baselines or skipped checks keep the task open, and JS skip/focus checks cover direct Jest/Vitest/`node:test` inline options while count-based `HEAD` diffs can miss 1-for-1 replacements. Mount installs no Git hooks.
-- **Guard scope**: binds only while a task is open; out-of-scope writes warn during the session and fail `close` unless `refuse_out_of_scope_writes` is `true` in `.collet/config.json` (`.collet/off` silences session hooks while CLI checks still run).
+**Stop after opening and proving** — do not execute the newly opened task, and state that any created files are left uncommitted for the person to review. State plainly:
+- **Live 3-host coverage**: Anti-shortcut language checks run live from the plugin across Claude Code (`Write`/`Edit`/`MultiEdit`), Codex (`apply_patch`), and Antigravity (`write_file`/`edit_file`, plus legacy file tools). Shell writes and notebooks are caught by the working-tree check at `close` or `check --live --strict`, where missing baselines or skipped checks fail closed.
+- **Guard scope**: Anti-shortcut checks stay always-on unless `.collet/off` is present; scope enforcement binds while a task is open and refuses out-of-scope writes by default (`refuse_out_of_scope_writes: false` in `.collet/config.json` opts into warn-only). Use `drop --why "<reason>"` to abandon a task cleanly.
 - **Green accept != code review**, and **prose rules alone are weak** — the hook and `close` command are what hold.
 
 ## Reporting an existing harness
 
-Run `node .collet/task.mjs status` and report directly from the ledger (open task, scope, accept command, widenings, recent refusals), whether hooks are actually wired, and whether `.collet/off` is present.
+Run `node "<plugin root>/scripts/collet.mjs" status --json` (or `node .collet/task.mjs status` in a mounted repo) and report directly from the ledger (open task, scope, accept command, widenings, recent refusals), whether hooks are actually wired, and whether `.collet/off` is present.

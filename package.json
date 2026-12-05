@@ -1,5 +1,8 @@
 {
   "name": "collet",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "bin": {
+    "collet": "./scripts/collet.mjs"
+  }
 }

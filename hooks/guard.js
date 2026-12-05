@@ -1,22 +1,29 @@
 #!/usr/bin/env node
-// PreToolUse: refuse a call that one of the project's checks fires on.
+// PreToolUse: refuse a call that scope or anti-shortcut checks fire on.
 //
-// The checks themselves live in the project — `.collet/checks/*.mjs` — so the same code that
-// refuses a write here also runs at commit time and in CI, where no plugin is installed. This
-// file only wires an event to them, and falls back to the plugin's own copy of `scope.mjs` when
-// the project's is missing, so that deleting one file cannot silently disarm the guard.
+// Collet 1.0 Zero-Mount runs directly from the plugin with zero files copied into the repo:
+//   - Always-on live anti-shortcut language checks run from `catalogue/*.json` across Claude Code
+//     (Write/Edit/MultiEdit), Codex (`apply_patch`), and Antigravity (`write_file`/`edit_file` and
+//     legacy equivalents), whether or not a task is open (unless `.collet/off` disables hooks).
+//   - When a task is open in `.collet/ledger.jsonl`, scope enforcement refuses out-of-scope writes
+//     by default (`refuse_out_of_scope_writes` defaults to `true`; set `false` in `.collet/config.json`
+//     to warn instead), and `.collet/` harness paths are always refused.
+//   - Custom project checks in `.collet/checks/*.mjs` still run first when present.
 //
 // The host is the first argument: `claude` (also Codex, which speaks the same shape) or
 // `antigravity`. It decides how the call is read off the event and how the answer is written.
-import { appendFileSync, closeSync, fstatSync, openSync, readdirSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 
-import { COLLET, config, host, mounted, projectModule, readEvent, root } from './lib.js';
+import { zeroMountSpecs } from '../scripts/catalogue.mjs';
+import { checkSource, parseApplyPatch } from '../templates/source.mjs';
+import { COLLET, config, disabled, host, mounted, PLUGIN_ROOT, projectModule, readEvent, root } from './lib.js';
 
 const SCOPE = 'scope.mjs';
-// A write outside the open task is refused only in a project whose config sets this key to true.
-// Everywhere else it goes ahead with a note, and the scope check at close counts it.
+// In Collet 1.0, out-of-scope writes on an open task are refused by default. A project can opt
+// out to warn-only by setting `refuse_out_of_scope_writes: false` in `.collet/config.json`.
 const REFUSE_OUTSIDE = 'refuse_out_of_scope_writes';
+const SOURCE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'apply_patch']);
 const LOG = 'guard-log.jsonl';
 // hooks.json gives the guard 10 s, and a host that cuts it short lets the call go ahead unjudged.
 // A start older than that with no finish is such a call, not one still running beside this one.
@@ -25,76 +32,151 @@ const TAIL_BYTES = 64 * 1024;
 // One id per guard call, so that its finish can be matched to its start.
 const RUN = `${Date.now()}-${process.pid}`;
 
-// Every check the project owns, scope first and the rest in a stable order. `scope.mjs` is named
-// even when the directory cannot be read: projectModule falls back to the plugin's own copy, and
-// an unreadable directory is one check rather than none.
-function checkFiles(dir) {
-  let rest = [];
+// Custom checks the project owns (excluding run.mjs and scope.mjs), in stable order.
+function customCheckFiles(dir) {
   try {
-    rest = readdirSync(join(dir, COLLET, 'checks'))
+    return readdirSync(join(dir, COLLET, 'checks'))
       .filter((name) => name.endsWith('.mjs') && name !== 'run.mjs' && name !== SCOPE)
       .sort();
   } catch {
-    /* fall through to scope alone */
+    return [];
   }
-  return [SCOPE, ...rest];
+}
+
+function relativeTarget(dir, target, cwd) {
+  if (typeof target !== 'string' || !target) return null;
+  const base = resolve(dir);
+  const abs = resolve(base, cwd ?? base, target);
+  const rel = relative(base, abs).split('\\').join('/');
+  if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('../')) return null;
+  return rel;
+}
+
+function callFiles(dir, call) {
+  const input = call?.input ?? {};
+  const cwd = call?.cwd ?? dir;
+  if (call?.tool === 'apply_patch') {
+    const ops = parseApplyPatch(input.patch ?? input.input ?? input.command ?? input.content);
+    if (!ops) return [];
+    return [...new Set(ops.flatMap((op) => [op.path, op.to]).map((p) => relativeTarget(dir, p, cwd)).filter(Boolean))];
+  }
+  const rel = relativeTarget(dir, input.file_path, cwd);
+  return rel ? [rel] : [];
 }
 
 /**
  * What the checks say about this call: `refused`, the refusal or null, and `outside`, a write
- * outside the open task that the project lets through, or null. The harness's own files and every
- * other check refuse whatever the config says. Every way of not knowing is null: this guard fails
- * open.
+ * outside the open task that a project with `refuse_out_of_scope_writes: false` lets through.
+ * The harness's own files and every other check refuse whatever the config says.
  */
 async function judged(dir, task, call) {
-  const strict = config(dir)[REFUSE_OUTSIDE] === true;
+  const settings = config(dir);
+  const strict = settings[REFUSE_OUTSIDE] !== false;
   let outside = null;
-  for (const file of checkFiles(dir)) {
-    const check = await projectModule(dir, join('checks', file));
-    if (typeof check?.check !== 'function') continue;
-    let result;
-    try {
-      result = check.check({ root: dir, task, call });
-    } catch {
-      continue; // a check that throws must not stop the session, nor the checks after it
-    }
-    if (result?.fires) {
-      const id = check.id ?? file.replace(/\.mjs$/, '');
-      const found = { file, id, reason: result.reason, harness: result.harness === true };
-      if (file === SCOPE && !found.harness && !strict) {
-        outside = found;
-        continue; // the checks after scope still judge the edit itself
+  const seenIds = new Set();
+
+  if (task) {
+    // 1. Scope check (project copy if mounted, else plugin fallback).
+    const scopeMod = await projectModule(dir, join('checks', SCOPE));
+    if (typeof scopeMod?.check === 'function') {
+      let result;
+      try {
+        result = scopeMod.check({ root: dir, task, call });
+      } catch {
+        result = null;
       }
-      return { refused: found, outside: null };
+      if (result?.fires) {
+        const found = { file: SCOPE, id: scopeMod.id ?? 'scope', reason: result.reason, harness: result.harness === true };
+        if (!found.harness && !strict) {
+          outside = found;
+        } else {
+          return { refused: found, outside: null };
+        }
+      }
+    }
+
+    // 2. Project custom checks in `.collet/checks/*.mjs` (if any).
+    for (const file of customCheckFiles(dir)) {
+      const check = await projectModule(dir, join('checks', file));
+      if (typeof check?.check !== 'function') continue;
+      const id = check.id ?? file.replace(/\.mjs$/, '');
+      seenIds.add(id);
+      let result;
+      try {
+        result = check.check({ root: dir, task, call });
+      } catch {
+        continue; // a check that throws must not stop the session, nor the checks after it
+      }
+      if (result?.fires) {
+        return { refused: { file, id, reason: result.reason, harness: result.harness === true }, outside: null };
+      }
     }
   }
+
+  // 3. Always-on Zero-Mount plugin anti-shortcut checks across all 3 hosts.
+  if (SOURCE_TOOLS.has(call.tool)) {
+    const files = callFiles(dir, call);
+    if (files.length) {
+      const editions = Array.isArray(settings.editions) ? settings.editions.filter((id) => typeof id === 'string') : [];
+      const enabled = Array.isArray(settings.enabled_checks) ? settings.enabled_checks.filter((id) => typeof id === 'string') : [];
+      const removed = Array.isArray(settings.removed_checks) ? settings.removed_checks.filter((id) => typeof id === 'string') : [];
+      let specs = [];
+      try {
+        specs = zeroMountSpecs(dir, { editions, enabled, removed, files });
+      } catch {
+        specs = [];
+      }
+      for (const spec of specs) {
+        if (seenIds.has(spec.id)) continue;
+        let result;
+        try {
+          result = checkSource({ root: dir, task, call, alwaysOn: true, detailed: true }, spec);
+        } catch {
+          continue;
+        }
+        if (result?.fires) {
+          return {
+            refused: { file: `${spec.id}.mjs`, id: spec.id, reason: result.reason, harness: false },
+            outside: null,
+          };
+        }
+      }
+    }
+  }
+
   return { refused: null, outside };
 }
 
-// Scope is the one check whose remedy is a command. Every other check caught a mistake inside the
-// edit itself, where widening the task would be the wrong move and worth refusing to suggest.
-const REMEDY = {
-  [SCOPE]:
-    ` Widen the task only for a file the stated task needs: ` +
-    `node .collet/task.mjs widen --add <path> --why "<reason>". A file the task does not need ` +
-    `stays out, even when the person asks for it. If a needed file goes beyond what the person ` +
-    `asked for, ask them first. ` +
-    `When the file is not needed, or nobody can be asked, leave it alone and name it in your summary.`,
-  // The harness's own files are refused whatever the task lists, so widening would send the
-  // session round in a circle.
-  harness:
-    ` Widening cannot make a harness file writable. Change the harness between tasks: finish and ` +
-    `close the open task with node .collet/task.mjs close --left-out "..." --unverified "...", add ` +
-    `the check or make the change with no task open, then open the next task. Until then, name ` +
-    `what the harness needs in your summary.`,
-  other:
-    ` Fix the edit rather than working around the check. If this is a false alarm, leave the check ` +
-    `alone and say so in your summary.`,
-};
+function cliCommand(dir) {
+  return existsSync(join(dir, COLLET, 'task.mjs'))
+    ? 'node .collet/task.mjs'
+    : `node "${join(PLUGIN_ROOT, 'scripts', 'collet.mjs')}"`;
+}
+
 // Scope marks a refusal of the harness's own files with `harness: true`; the wording is for people.
-function remedy({ file, harness }) {
-  if (file === SCOPE && harness) return REMEDY.harness;
-  return REMEDY[file] ?? REMEDY.other;
+function remedy(dir, { file, harness }) {
+  const cli = cliCommand(dir);
+  if (file === SCOPE && harness) {
+    return (
+      ` Widening cannot make a harness file writable. Change the harness between tasks: finish and ` +
+      `close the open task with ${cli} close --left-out "..." --unverified "...", add ` +
+      `the check or make the change with no task open, then open the next task. Until then, name ` +
+      `what the harness needs in your summary.`
+    );
+  }
+  if (file === SCOPE) {
+    return (
+      ` Widen the task only for a file the stated task needs: ` +
+      `${cli} widen --add <path> --why "<reason>". A file the task does not need ` +
+      `stays out, even when the person asks for it. If a needed file goes beyond what the person ` +
+      `asked for, ask them first. ` +
+      `When the file is not needed, or nobody can be asked, leave it alone and name it in your summary.`
+    );
+  }
+  return (
+    ` Fix the edit rather than working around the check. If this is a false alarm, leave the check ` +
+    `alone and say so in your summary.`
+  );
 }
 
 /** Append one record to the guard log. The log never decides: a record it cannot write is skipped. */
@@ -145,25 +227,34 @@ const event = readEvent();
 const adapter = host(process.argv[2]);
 const dir = root(event);
 const call = adapter.call(event);
-// With no open task nothing is enforced. Documented, not accidental: opening one is a command
-// nobody runs by accident.
-const task = mounted(dir) ? (await projectModule(dir, 'state.mjs'))?.openTask(dir) : null;
-const earlier = task ? cutShort(dir, task.id) : [];
+
 let refused = null;
 let outside = null;
-if (task) {
-  // Written before any check runs: a guard cut short from here on leaves a start with no finish.
-  record(dir, { start: RUN, task: task.id, tool: call.tool, call: described(call) });
-  ({ refused, outside } = await judged(dir, task, call));
-  record(dir, { finish: RUN, ...(refused && { task: task.id, check: refused.id, tool: call.tool, reason: refused.reason }) });
+let earlier = [];
+
+if (!disabled(dir)) {
+  const task = mounted(dir) ? (await projectModule(dir, 'state.mjs'))?.openTask(dir) : null;
+  earlier = task ? cutShort(dir, task.id) : [];
+  if (task) {
+    // Written before any check runs: a guard cut short from here on leaves a start with no finish.
+    record(dir, { start: RUN, task: task.id, tool: call.tool, call: described(call) });
+    ({ refused, outside } = await judged(dir, task, call));
+    record(dir, { finish: RUN, ...(refused && { task: task.id, check: refused.id, tool: call.tool, reason: refused.reason }) });
+  } else {
+    ({ refused, outside } = await judged(dir, null, call));
+    if (refused && existsSync(join(dir, COLLET))) {
+      record(dir, { finish: RUN, check: refused.id, tool: call.tool, reason: refused.reason });
+    }
+  }
 }
 
+const cli = cliCommand(dir);
 const notice = [
   ...(outside
-    ? [`${outside.reason} The write goes ahead; node .collet/task.mjs close counts it against the task unless the task is widened for a file it needs or the change is undone.`]
+    ? [`${outside.reason} The write goes ahead; ${cli} close counts it against the task unless the task is widened for a file it needs or the change is undone.`]
     : []),
   ...earlier.map((entry) => `A guard call did not finish: ${entry.tool} ${entry.call} at ${entry.at}. The host may have run it unjudged; check what it changed.`),
 ].join(' ');
-const answer = refused ? adapter.deny(`${refused.reason}${remedy(refused)}${notice && ` ${notice}`}`) : adapter.allow(notice);
+const answer = refused ? adapter.deny(`${refused.reason}${remedy(dir, refused)}${notice && ` ${notice}`}`) : adapter.allow(notice);
 if (answer) process.stdout.write(JSON.stringify(answer));
 for (const entry of earlier) record(dir, { reported: entry.start });

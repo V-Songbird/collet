@@ -836,27 +836,38 @@ test('on Antigravity a project without collet is allowed out loud, not in silenc
   assert.deepEqual(JSON.parse(out.stdout), { decision: 'allow' });
 });
 
-// A mount leaves `refuse_out_of_scope_writes` out of the config. A write outside the open task
-// then goes ahead with a note, and the scope check at close is what counts it.
+// In Collet 1.0, `refuse_out_of_scope_writes` defaults to true when omitted; setting it to
+// explicit `false` opts into warn-only mode where the write goes ahead with a note and close
+// counts it.
 function readyDefault() {
   const root = ready();
   writeFileSync(join(root, '.collet', 'config.json'), CONFIG_DEFAULT, 'utf8');
   return root;
 }
 
-test('session start says writes outside the task are refused only where the config asks for that', () => {
-  const strict = ready();
+function readyWarnOnly() {
+  const root = ready();
+  writeFileSync(
+    join(root, '.collet', 'config.json'),
+    JSON.stringify({ ...JSON.parse(CONFIG_DEFAULT), refuse_out_of_scope_writes: false }, null, 2),
+    'utf8'
+  );
+  return root;
+}
+
+test('session start says writes outside the task are refused by default, and warns only when explicitly set to false', () => {
+  const strict = readyDefault();
   task(strict, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
   assert.match(hookOutput(hook('session-start.js', strict)).additionalContext, /Writes outside that list are refused\./);
-  const root = readyDefault();
-  task(root, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
-  const context = hookOutput(hook('session-start.js', root)).additionalContext;
+  const warnOnly = readyWarnOnly();
+  task(warnOnly, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
+  const context = hookOutput(hook('session-start.js', warnOnly)).additionalContext;
   assert.doesNotMatch(context, /are refused/);
   assert.match(context, /A write outside that list goes ahead with a note, and `node \.collet\/task\.mjs close` fails while it stands\./);
 });
 
-test('without the config key a write outside the task goes ahead with a note and logs no refusal', () => {
-  const root = readyDefault();
+test('with refuse_out_of_scope_writes: false a write outside the task goes ahead with a note and logs no refusal', () => {
+  const root = readyWarnOnly();
   task(root, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
   const out = hookOutput(hook('guard.js', root, { tool_name: 'Write', tool_input: { file_path: 'src/theme.mjs' } }));
   assert.equal(out.permissionDecision, undefined);
@@ -867,28 +878,30 @@ test('without the config key a write outside the task goes ahead with a note and
   assert.equal(inside.stdout, '');
 });
 
-test('only the value true switches the refusal on', () => {
+test('only the explicit value false switches the out-of-scope refusal off', () => {
   const root = readyDefault();
   task(root, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
   const event = { tool_name: 'Write', tool_input: { file_path: 'src/theme.mjs' } };
-  for (const value of ['true', 1, false, null]) {
-    writeFileSync(join(root, '.collet', 'config.json'), JSON.stringify({ ...JSON.parse(CONFIG_DEFAULT), refuse_out_of_scope_writes: value }), 'utf8');
-    assert.equal(hookOutput(hook('guard.js', root, event)).permissionDecision, undefined, JSON.stringify(value));
-  }
-  writeFileSync(join(root, '.collet', 'config.json'), CONFIG, 'utf8');
+  // Omitted key defaults to strict refusal.
   assert.equal(hookOutput(hook('guard.js', root, event)).permissionDecision, 'deny');
+  for (const value of ['false', 0, true, null]) {
+    writeFileSync(join(root, '.collet', 'config.json'), JSON.stringify({ ...JSON.parse(CONFIG_DEFAULT), refuse_out_of_scope_writes: value }), 'utf8');
+    assert.equal(hookOutput(hook('guard.js', root, event)).permissionDecision, 'deny', JSON.stringify(value));
+  }
+  writeFileSync(join(root, '.collet', 'config.json'), JSON.stringify({ ...JSON.parse(CONFIG_DEFAULT), refuse_out_of_scope_writes: false }), 'utf8');
+  assert.equal(hookOutput(hook('guard.js', root, event)).permissionDecision, undefined);
 });
 
-test("without the config key the harness's own files are still refused", () => {
-  const root = readyDefault();
+test("with refuse_out_of_scope_writes: false the harness's own files are still refused", () => {
+  const root = readyWarnOnly();
   task(root, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
   const out = hookOutput(hook('guard.js', root, { tool_name: 'Write', tool_input: { file_path: '.collet/config.json' } }));
   assert.equal(out.permissionDecision, 'deny');
   assert.match(out.permissionDecisionReason, /Widening cannot make a harness file writable/);
 });
 
-test('without the config key another check still refuses a write outside the task', () => {
-  const root = readyDefault();
+test('with refuse_out_of_scope_writes: false another check still refuses a write outside the task', () => {
+  const root = readyWarnOnly();
   task(root, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
   writeFileSync(join(root, '.collet', 'checks', 'no-todo.mjs'), TODO_CHECK, 'utf8');
   const out = hookOutput(
@@ -898,14 +911,24 @@ test('without the config key another check still refuses a write outside the tas
   assert.match(out.permissionDecisionReason, /a TODO was left in the file\./);
 });
 
-test('on Antigravity a write outside the task is allowed without the config key', () => {
-  const root = readyDefault();
-  task(root, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
-  const out = hook(
+test('on Antigravity a write outside the task is refused by default and allowed when refuse_out_of_scope_writes is false', () => {
+  const strict = readyDefault();
+  task(strict, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
+  const denied = hook(
     'guard.js',
-    root,
-    { toolCall: { name: 'write_to_file', args: { TargetFile: join(root, 'src', 'theme.mjs') } }, workspacePaths: [root] },
+    strict,
+    { toolCall: { name: 'write_to_file', args: { TargetFile: join(strict, 'src', 'theme.mjs') } }, workspacePaths: [strict] },
     { args: ['antigravity'], cwd: PLUGIN, project: null }
   );
-  assert.deepEqual(JSON.parse(out.stdout), { decision: 'allow' });
+  assert.equal(JSON.parse(denied.stdout).decision, 'deny');
+
+  const warnOnly = readyWarnOnly();
+  task(warnOnly, ['add', '--title', 'window', '--why', 'w', '--scope', 'src/cli.mjs']);
+  const allowed = hook(
+    'guard.js',
+    warnOnly,
+    { toolCall: { name: 'write_to_file', args: { TargetFile: join(warnOnly, 'src', 'theme.mjs') } }, workspacePaths: [warnOnly] },
+    { args: ['antigravity'], cwd: PLUGIN, project: null }
+  );
+  assert.deepEqual(JSON.parse(allowed.stdout), { decision: 'allow' });
 });

@@ -5,6 +5,7 @@
 //   node .collet/task.mjs status | list
 //   node .collet/task.mjs widen --add <path> --why "<reason>"
 //   node .collet/task.mjs close --left-out "..." --unverified "..."
+//   node .collet/task.mjs drop --why "<reason>"
 //
 // collet mounts beside a planning tool's roadmap, enforces the session boundary and never
 // enforces the roadmap; that roadmap is never read here, and only this ledger decides what is open.
@@ -304,6 +305,7 @@ function describe(task) {
       ? `  widened ${task.widenings.length}x: ${task.widenings.map((w) => `${w.path} (${w.why})`).join('; ')}`
       : '  widened 0x',
     task.status === 'done' ? `  left out: ${task.left_out}\n  not checked: ${task.unverified}` : null,
+    task.status === 'dropped' ? `  dropped: ${task.dropped_why}` : null,
   ]
     .filter(Boolean)
     .join('\n');
@@ -402,6 +404,7 @@ function pruneGuardLog(id) {
 
 // ---- commands ---------------------------------------------------------------------------------
 
+function runCli() {
 const [command, ...rest] = process.argv.slice(2);
 const args = flags(rest);
 const tasks = colletLedger(ROOT);
@@ -618,7 +621,38 @@ switch (command) {
     break;
   }
 
+  case 'drop': {
+    if (!task) {
+      console.error('no task open to drop');
+      process.exit(2);
+    }
+    if (!args.why || !args.why.trim()) {
+      console.error('drop needs --why "<reason>"');
+      process.exit(2);
+    }
+    refuseUnseen([['--why', args.why]], `Task ${task.id} stays open.`);
+    const entry = tasks.filter((item) => item.status === 'in_progress').pop();
+    entry.status = 'dropped';
+    entry.dropped_why = args.why.trim();
+    entry.closed = new Date().toISOString().slice(0, 10);
+    writeLedger(tasks);
+    rmSync(HANDOFF, { force: true });
+    pruneGuardLog(entry.id);
+    console.log(`task ${entry.id} dropped (${entry.dropped_why}).`);
+    break;
+  }
+
   default:
-    console.log('usage: node .collet/task.mjs add|status|list|widen|close');
+    console.log('usage: node .collet/task.mjs add|status|list|widen|close|drop');
     process.exit(command ? 2 : 0);
 }
+}
+
+const isMain = () => {
+  if (!process.argv[1]) return false;
+  const a = resolve(process.argv[1]);
+  const b = fileURLToPath(import.meta.url);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+};
+
+if (isMain()) runCli();

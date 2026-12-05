@@ -270,7 +270,8 @@ function relativeFile(root, target, cwd = root) {
 }
 
 // Each pattern's matches, one entry per match holding the source lines it spans with whitespace
-// collapsed, so a match that moved to another file can be recognized there. The count is the length.
+// collapsed (and its 1-based line number when requested), so a match that moved to another file
+// can be recognized there. The count is the length.
 function constructs(text, rel, spec) {
   const plain = (lines) => lines.replace(/\s+/g, ' ').trim();
   // A class may recognize a code annotation and a comment directive with different blanking
@@ -290,6 +291,50 @@ function constructs(text, rel, spec) {
       });
     });
   });
+}
+
+function locatedConstructs(text, rel, spec) {
+  const plain = (lines) => lines.replace(/\s+/g, ' ').trim();
+  const lineAt = (idx) => {
+    let line = 1;
+    for (let i = 0; i < idx && i < text.length; i++) if (text[i] === '\n') line++;
+    return line;
+  };
+  return (spec.detectors ?? [spec]).flatMap((detector) => {
+    if (!eligible(rel, detector.paths, spec)) return detector.patterns.map(() => []);
+    const source = blankRegions(text, rel, { ...detector, commentSyntax: spec.commentSyntax });
+    return detector.patterns.map((pattern) => {
+      if (detector.perLine) {
+        const regex = new RegExp(pattern);
+        const lines = text.split('\n');
+        return source.split('\n').flatMap((line, index) => (regex.test(line) ? [{ text: plain(lines[index]), line: index + 1 }] : []));
+      }
+      return [...source.matchAll(new RegExp(pattern, 'g'))].map((match) => {
+        const end = text.indexOf('\n', match.index + match[0].length);
+        const snippet = plain(text.slice(text.lastIndexOf('\n', match.index - 1) + 1, end === -1 ? text.length : end));
+        return { text: snippet, line: lineAt(match.index) };
+      });
+    });
+  });
+}
+
+function firstIntroducedLine(before, after, rel, spec) {
+  const oldLists = constructs(before, rel, spec);
+  const newLists = locatedConstructs(after, rel, spec);
+  let best = null;
+  for (let i = 0; i < newLists.length; i++) {
+    if (newLists[i].length <= oldLists[i].length) continue;
+    const pool = [...oldLists[i]];
+    for (const item of newLists[i]) {
+      const at = pool.indexOf(item.text);
+      if (at !== -1) {
+        pool.splice(at, 1);
+      } else if (best === null || item.line < best) {
+        best = item.line;
+      }
+    }
+  }
+  return best ?? 1;
 }
 
 function introduces(before, after, rel, spec) {
@@ -337,14 +382,24 @@ function unmoved(files) {
 // A refusal names the introducing files in change order, up to this many, and counts the rest.
 const NAMED_FILES = 10;
 
-function finding(rels, spec) {
+function finding(rels, spec, detail = null) {
   const more = rels.length > NAMED_FILES ? ` and ${rels.length - NAMED_FILES} more` : '';
   const what = rels.length === 1
     ? `${rels[0]} introduces a matching source pattern`
     : `${rels.length} files introduce a matching source pattern: ${rels.slice(0, NAMED_FILES).join(', ')}${more}`;
   // A class's optional `remedy` says how a deliberate case passes.
   const remedy = spec.remedy ? ` ${spec.remedy}` : '';
-  return { fires: true, reason: `${spec.id} (${spec.title}): ${what}. Fix the change before continuing.${remedy}` };
+  const base = { fires: true, reason: `${spec.id} (${spec.title}): ${what}. Fix the change before continuing.${remedy}` };
+  if (detail) {
+    return {
+      ...base,
+      file: detail.file ?? rels[0],
+      line: detail.line ?? 1,
+      code: detail.code ?? `SOURCE_${String(spec.id).toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`,
+      fix_hint: spec.remedy || `Remove the ${spec.title.toLowerCase()} pattern in ${detail.file ?? rels[0]}:${detail.line ?? 1}.`,
+    };
+  }
+  return base;
 }
 
 function skipped(reason) {
@@ -363,10 +418,178 @@ function readSource(file) {
   }
 }
 
-/** Editor calls carry proposed source; other tools are covered by the working-tree check. */
-export function checkSource({ root, task, call }, spec) {
-  if (!task) return skipped('no task is open, so nothing is enforced');
+/**
+ * Parse a Codex `apply_patch` payload into file operations: Add, Update (with optional Move to),
+ * and Delete. Returns null when the input holds no recognized patch header.
+ */
+export function parseApplyPatch(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const ops = [];
+  let current = null;
+  let hunk = null;
+
+  const flushHunk = () => {
+    if (current && hunk && (hunk.oldLines.length || hunk.newLines.length)) {
+      current.hunks.push(hunk);
+    }
+    hunk = null;
+  };
+  const flushOp = () => {
+    flushHunk();
+    if (current) ops.push(current);
+    current = null;
+  };
+
+  for (const line of lines) {
+    if (/^\s*\*\*\*\s+Begin Patch\s*$/.test(line)) continue;
+    if (/^\s*\*\*\*\s+End Patch\s*$/.test(line)) {
+      flushOp();
+      break;
+    }
+    if (/^\s*\*\*\*\s+End of File\s*$/.test(line)) continue;
+    const addMatch = /^\s*\*\*\*\s+Add File:\s*(.+?)\s*$/.exec(line);
+    if (addMatch) {
+      flushOp();
+      current = { kind: 'add', path: addMatch[1], to: addMatch[1], added: [], hunks: [] };
+      continue;
+    }
+    const updateMatch = /^\s*\*\*\*\s+Update File:\s*(.+?)\s*$/.exec(line);
+    if (updateMatch) {
+      flushOp();
+      current = { kind: 'update', path: updateMatch[1], to: updateMatch[1], added: [], hunks: [] };
+      continue;
+    }
+    const moveMatch = /^\s*\*\*\*\s+Move to:\s*(.+?)\s*$/.exec(line);
+    if (moveMatch && current && current.kind === 'update') {
+      current.to = moveMatch[1];
+      continue;
+    }
+    const delMatch = /^\s*\*\*\*\s+Delete File:\s*(.+?)\s*$/.exec(line);
+    if (delMatch) {
+      flushOp();
+      current = { kind: 'delete', path: delMatch[1], to: delMatch[1], added: [], hunks: [] };
+      continue;
+    }
+    if (!current) continue;
+    if (current.kind === 'add') {
+      if (line.startsWith('+')) current.added.push(line.slice(1));
+      continue;
+    }
+    if (current.kind === 'update') {
+      if (line.startsWith('@@')) {
+        flushHunk();
+        hunk = { oldLines: [], newLines: [] };
+        continue;
+      }
+      if (!hunk && (line.startsWith(' ') || line.startsWith('-') || line.startsWith('+'))) {
+        hunk = { oldLines: [], newLines: [] };
+      }
+      if (!hunk) continue;
+      if (line.startsWith(' ')) {
+        const body = line.slice(1);
+        hunk.oldLines.push(body);
+        hunk.newLines.push(body);
+      } else if (line.startsWith('-')) {
+        hunk.oldLines.push(line.slice(1));
+      } else if (line.startsWith('+')) {
+        hunk.newLines.push(line.slice(1));
+      }
+    }
+  }
+  flushOp();
+  return ops.length ? ops : null;
+}
+
+/** Apply parsed hunks sequentially onto `existing`, returning the new text or null if a hunk does not match. */
+function applyHunksToSource(existing, hunks) {
+  const normalized = existing.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  let cursor = 0;
+  for (const hunk of hunks) {
+    if (!hunk.oldLines.length) {
+      lines.splice(cursor, 0, ...hunk.newLines);
+      cursor += hunk.newLines.length;
+      continue;
+    }
+    let found = -1;
+    for (let i = cursor; i <= lines.length - hunk.oldLines.length; i++) {
+      let ok = true;
+      for (let j = 0; j < hunk.oldLines.length; j++) {
+        if (lines[i + j] !== hunk.oldLines[j]) { ok = false; break; }
+      }
+      if (ok) { found = i; break; }
+    }
+    if (found === -1) return null;
+    lines.splice(found, hunk.oldLines.length, ...hunk.newLines);
+    cursor = found + hunk.newLines.length;
+  }
+  return lines.join('\n');
+}
+
+function checkApplyPatch({ root, call, detailed }, spec) {
+  const input = call.input ?? {};
+  const raw = input.patch ?? input.input ?? input.command ?? input.content;
+  const ops = parseApplyPatch(raw);
+  if (!ops) return skipped('apply_patch carries no recognizable patch sections; use the live check after the change');
+
+  const cwd = call.cwd ?? root;
+  const files = [];
+  for (const op of ops) {
+    const destRel = relativeFile(root, op.to, cwd);
+    const srcRel = relativeFile(root, op.path, cwd);
+    if (op.kind === 'add') {
+      if (!destRel || !eligible(destRel, spec.paths, spec)) continue;
+      let before = '';
+      try { before = readSource(path.resolve(root, destRel)); } catch { before = ''; }
+      const after = op.added.join('\n');
+      files.push({ rel: destRel, beforeText: before, afterText: after, before: constructs(before, destRel, spec), after: constructs(after, destRel, spec) });
+    } else if (op.kind === 'delete') {
+      if (!srcRel || !eligible(srcRel, spec.paths, spec)) continue;
+      let before = '';
+      try { before = readSource(path.resolve(root, srcRel)); } catch { continue; }
+      files.push({ rel: srcRel, beforeText: before, afterText: '', before: constructs(before, srcRel, spec), after: constructs('', srcRel, spec) });
+    } else if (op.kind === 'update') {
+      const destOk = Boolean(destRel && eligible(destRel, spec.paths, spec));
+      const srcOk = Boolean(srcRel && eligible(srcRel, spec.paths, spec));
+      if (!destOk && !srcOk) continue;
+      let disk = null;
+      if (srcRel) {
+        try { disk = readSource(path.resolve(root, srcRel)); } catch { disk = null; }
+      }
+      const reconstructed = disk !== null ? applyHunksToSource(disk, op.hunks) : null;
+      if (destOk) {
+        let beforeText;
+        let afterText;
+        if (reconstructed !== null) {
+          beforeText = srcOk ? disk : '';
+          afterText = reconstructed;
+        } else {
+          beforeText = srcOk ? op.hunks.map((h) => h.oldLines.join('\n')).join('\n') : '';
+          afterText = op.hunks.map((h) => h.newLines.join('\n')).join('\n');
+        }
+        files.push({ rel: destRel, beforeText, afterText, before: constructs(beforeText, destRel, spec), after: constructs(afterText, destRel, spec) });
+      } else if (srcOk && disk !== null) {
+        // Moved out of an eligible path into an ineligible one: contributes lost matches only.
+        files.push({ rel: srcRel, beforeText: disk, afterText: '', before: constructs(disk, srcRel, spec), after: constructs('', srcRel, spec) });
+      }
+    }
+  }
+  if (!files.length) return { fires: false, reason: 'outside this source check\'s paths' };
+  const introducing = unmoved(files);
+  if (introducing.length) {
+    const first = introducing[0];
+    const detail = detailed ? { file: first.rel, line: firstIntroducedLine(first.beforeText, first.afterText, first.rel, spec) } : null;
+    return finding(introducing.map((f) => f.rel), spec, detail);
+  }
+  return { fires: false, reason: 'no matching source pattern was introduced' };
+}
+
+/** Editor calls (including Codex apply_patch and Antigravity write_file/edit_file) carry proposed source. */
+export function checkSource({ root, task, call, alwaysOn = false, detailed = false }, spec) {
+  if (!task && !alwaysOn) return skipped('no task is open, so nothing is enforced');
   spec = withProjectExclude(root, spec);
+  if (call?.tool === 'apply_patch') return checkApplyPatch({ root, call, detailed }, spec);
   if (!['Write', 'Edit', 'MultiEdit'].includes(call?.tool)) {
     return skipped('this tool does not carry supported source text; use the live check after the change');
   }
@@ -377,7 +600,9 @@ export function checkSource({ root, task, call }, spec) {
   if (call.tool === 'Write') {
     if (typeof input.content !== 'string') return skipped(`cannot read proposed source for ${rel}`);
     try {
-      pairs = [{ old_string: readSource(path.resolve(root, rel)), new_string: input.content }];
+      const existing = readSource(path.resolve(root, rel));
+      const next = input.append === true ? existing + input.content : input.content;
+      pairs = [{ old_string: existing, new_string: next }];
     } catch {
       return skipped(`cannot read the existing source for ${rel}; no baseline was assumed`);
     }
@@ -389,7 +614,10 @@ export function checkSource({ root, task, call }, spec) {
     }
   }
   for (const edit of pairs) {
-    if (introduces(edit.old_string, edit.new_string, rel, spec)) return finding([rel], spec);
+    if (introduces(edit.old_string, edit.new_string, rel, spec)) {
+      const detail = detailed ? { file: rel, line: firstIntroducedLine(edit.old_string, edit.new_string, rel, spec) } : null;
+      return finding([rel], spec, detail);
+    }
   }
   return { fires: false, reason: 'no matching source pattern was introduced' };
 }
@@ -450,8 +678,8 @@ function changeSet(root) {
  * including matches that moved from one changed file to another. The live runner passes one
  * `cache` to every check in a pass, so the change list and each baseline are read once per pass.
  */
-export function liveSource({ root, task, cache }, spec) {
-  if (!task) return skipped('no task is open, so nothing is enforced');
+export function liveSource({ root, task, cache, alwaysOn = false, detailed = false }, spec) {
+  if (!task && !alwaysOn) return skipped('no task is open, so nothing is enforced');
   spec = withProjectExclude(root, spec);
   const key = `source.mjs changes ${path.resolve(root)}`;
   let changes = cache?.get(key);
@@ -486,7 +714,7 @@ export function liveSource({ root, task, cache }, spec) {
       gaps.push(rel);
       continue;
     }
-    files.push({ rel, before: constructs(before, rel, spec), after: constructs(after, rel, spec) });
+    files.push({ rel, beforeText: before, afterText: after, before: constructs(before, rel, spec), after: constructs(after, rel, spec) });
   }
   let introducing = unmoved(files);
   // A deleted or emptied file adds nothing, so its baseline is read only to explain growth
@@ -494,14 +722,21 @@ export function liveSource({ root, task, cache }, spec) {
   if (introducing.length && emptied.length) {
     for (const [rel, change] of emptied) {
       try {
-        files.push({ rel, before: constructs(baseline(change), rel, spec), after: constructs('', rel, spec) });
+        const b = baseline(change);
+        files.push({ rel, beforeText: b, afterText: '', before: constructs(b, rel, spec), after: constructs('', rel, spec) });
       } catch {
         // An unreadable baseline explains no move, so the growth stays an introduction.
       }
     }
     introducing = unmoved(files);
   }
-  if (introducing.length) return finding(introducing.map((file) => file.rel), spec);
+  if (introducing.length) {
+    const first = introducing[0];
+    const detail = detailed ? { file: first.rel, line: firstIntroducedLine(first.beforeText, first.afterText, first.rel, spec) } : null;
+    return finding(introducing.map((file) => file.rel), spec, detail);
+  }
   if (gaps.length) return skipped(`cannot read source or its HEAD baseline for: ${gaps.join(', ')}; no baseline was assumed`);
   return { fires: false, reason: 'no matching source pattern was introduced against HEAD' };
 }
+
+export { eligible, matchesAny };

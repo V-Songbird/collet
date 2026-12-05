@@ -20,10 +20,10 @@
 // subdivision flag, U+FE0E or U+FE0F right after an Extended_Pictographic character, U+FE0F in a
 // keycap, U+180B-U+180F right after a Mongolian letter, and U+180E right after such a letter's
 // selector U+180B-U+180D or U+180F render or shape what shows, so they stay.
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { COLLET, config, cutShort, emit, fileText, finished, HIDDEN_REPORT, listsClaims, mounted, projectModule, readEvent, root, started, withoutHidden } from './lib.js';
+import { COLLET, config, cutShort, emit, fileText, finished, HIDDEN_REPORT, listsClaims, mounted, PLUGIN_ROOT, projectModule, readEvent, root, started, withoutHidden } from './lib.js';
 
 const dir = root(readEvent());
 if (!mounted(dir)) process.exit(0); // not a collet project, or switched off: stay out of the way
@@ -53,6 +53,10 @@ const configured = (field) =>
 const project = visible('project in .collet/config.json', filled(settings.project));
 if (project) lines.push(project);
 
+const cli = existsSync(join(dir, COLLET, 'task.mjs'))
+  ? 'node .collet/task.mjs'
+  : `node "${join(PLUGIN_ROOT, 'scripts', 'collet.mjs')}"`;
+
 const task = state.openTask(dir);
 const id = task && visible('the id of the open task', String(task.id));
 const accept = task && visible(`the accept command of task ${id}`, task.accept);
@@ -61,15 +65,15 @@ if (task) {
   lines.push(
     `The open task is ${id} — "${visible(`the title of task ${id}`, task.title)}" (status ${task.status}).` +
       ` Writable files: ${scope.join(', ') || 'none declared'}.` +
-      // The guard refuses such a write only where the project's config asks for that.
-      (settings.refuse_out_of_scope_writes === true
+      // In Collet 1.0, out-of-scope writes are refused by default unless explicitly set to false.
+      (settings.refuse_out_of_scope_writes !== false
         ? ' Writes outside that list are refused.'
-        : ' A write outside that list goes ahead with a note, and `node .collet/task.mjs close` fails while it stands.') +
-      ` \`node .collet/task.mjs widen --add <path> --why "<reason>"\` extends it for a file the stated task needs; a needed file beyond what the person asked for needs their yes first, and a file the task does not need stays out even when they ask for it.` +
-      ` The task ends when \`${accept}\` exits zero, which \`node .collet/task.mjs close\` runs after checking that nothing landed outside the list.`
+        : ` A write outside that list goes ahead with a note, and \`${cli} close\` fails while it stands.`) +
+      ` \`${cli} widen --add <path> --why "<reason>"\` extends it for a file the stated task needs; a needed file beyond what the person asked for needs their yes first, and a file the task does not need stays out even when they ask for it.` +
+      ` The task ends when \`${accept}\` exits zero, which \`${cli} close\` runs after checking that nothing landed outside the list.`
   );
 } else {
-  lines.push('No task is open, and nothing is being enforced until one is opened.');
+  lines.push('No task is open; live anti-shortcut checks stay active and scope enforcement starts when a task is opened.');
 }
 
 // What the person asked to be consulted on, as a fact about the project; without a list, nothing.

@@ -13,7 +13,7 @@ import { HIDDEN_CHARACTERS, hiddenIn, nameHidden } from '../templates/state.mjs'
 
 export const COLLET = '.collet';
 
-const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+export const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // Some Antigravity calls omit both workspacePaths and cwd. The tool then provides the only
 // location evidence. Relative arguments cannot anchor a project from the plugin's own cwd.
@@ -40,15 +40,30 @@ export function root(event = {}) {
   const workspace = Array.isArray(event.workspacePaths) ? event.workspacePaths[0] : null;
   const start = process.env.CLAUDE_PROJECT_DIR ?? event.cwd ?? workspace ?? antigravityDirectory(event) ?? process.cwd();
   for (let dir = start; ; dir = dirname(dir)) {
-    if (existsSync(join(dir, COLLET, 'config.json'))) return dir;
+    if (
+      existsSync(join(dir, COLLET, 'config.json')) ||
+      existsSync(join(dir, COLLET, 'ledger.jsonl')) ||
+      existsSync(join(dir, COLLET, 'off'))
+    ) {
+      return dir;
+    }
+    if (dirname(dir) === dir) break;
+  }
+  for (let dir = start; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) return dir;
     if (dirname(dir) === dir) return start;
   }
 }
 
-/** A project that has collet mounted and has not switched it off, or null. */
+/** True when `.collet/off` explicitly switches every hook off in this project. */
+export function disabled(dir) {
+  return existsSync(join(dir, COLLET, 'off'));
+}
+
+/** A project that has collet state (config or Zero-Mount ledger) and has not switched it off, or null. */
 export function mounted(dir) {
-  if (!existsSync(join(dir, COLLET, 'config.json'))) return null;
-  if (existsSync(join(dir, COLLET, 'off'))) return null;
+  if (disabled(dir)) return null;
+  if (!existsSync(join(dir, COLLET, 'config.json')) && !existsSync(join(dir, COLLET, 'ledger.jsonl'))) return null;
   return join(dir, COLLET);
 }
 
@@ -171,17 +186,71 @@ export function emit(event, context) {
   );
 }
 
-// Antigravity names its tools differently and passes their arguments in PascalCase. The scope
-// check speaks Claude Code's vocabulary, so the call is translated here, at the wire, and the
-// check stays one function that runs the same way in a session, at commit time and in CI.
-const file = (args) => ({ file_path: args.AbsolutePath ?? args.TargetFile ?? args.Path ?? null });
+// Antigravity names its tools differently and passes their arguments in PascalCase. Both the scope
+// check and live source anti-shortcut checks speak Claude Code's vocabulary, so the call — path
+// and proposed source text — is translated here at the wire.
+const filePath = (args) => args.AbsolutePath ?? args.TargetFile ?? args.Path ?? null;
 const ANTIGRAVITY_TOOLS = {
   run_command: (args) => ({ tool: 'Bash', input: { command: args.CommandLine ?? '' }, cwd: args.Cwd }),
-  write_to_file: (args) => ({ tool: 'Write', input: file(args) }),
-  replace_file_content: (args) => ({ tool: 'Edit', input: file(args) }),
-  multi_replace_file_content: (args) => ({ tool: 'Edit', input: file(args) }),
-  write_file: (args) => ({ tool: 'Write', input: file(args) }),
-  edit_file: (args) => ({ tool: 'Edit', input: file(args) }),
+  write_to_file: (args) => ({
+    tool: 'Write',
+    input: {
+      file_path: filePath(args),
+      ...(typeof args.CodeContent === 'string' ? { content: args.CodeContent } : {}),
+    },
+  }),
+  replace_file_content: (args) => ({
+    tool: 'Edit',
+    input: {
+      file_path: filePath(args),
+      ...(typeof args.TargetContent === 'string' ? { old_string: args.TargetContent } : {}),
+      ...(typeof args.ReplacementContent === 'string' ? { new_string: args.ReplacementContent } : {}),
+    },
+  }),
+  multi_replace_file_content: (args) => ({
+    tool: 'MultiEdit',
+    input: {
+      file_path: filePath(args),
+      ...(Array.isArray(args.ReplacementChunks)
+        ? {
+            edits: args.ReplacementChunks.map((chunk) => ({
+              old_string: chunk?.TargetContent ?? '',
+              new_string: chunk?.ReplacementContent ?? '',
+            })),
+          }
+        : {}),
+    },
+  }),
+  write_file: (args) => ({
+    tool: 'Write',
+    input: {
+      file_path: filePath(args),
+      ...(typeof args.Content === 'string' ? { content: args.Content } : {}),
+      ...(args.Append === true ? { append: true } : {}),
+    },
+  }),
+  edit_file: (args) => {
+    if (Array.isArray(args.Edits) && args.Edits.length) {
+      return {
+        tool: 'MultiEdit',
+        input: {
+          file_path: filePath(args),
+          edits: args.Edits.map((edit) => ({
+            old_string: edit?.Target ?? '',
+            new_string: edit?.Replacement ?? '',
+          })),
+        },
+      };
+    }
+    return {
+      tool: 'Edit',
+      input: {
+        file_path: filePath(args),
+        ...(typeof args.Target === 'string' ? { old_string: args.Target } : {}),
+        ...(typeof args.Replacement === 'string' ? { new_string: args.Replacement } : {}),
+      },
+    };
+  },
 };
 
 // The two payload shapes a PreToolUse hook can be handed, and the two answers. Claude Code and

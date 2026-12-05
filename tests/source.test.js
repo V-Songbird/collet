@@ -134,6 +134,27 @@ test('unsupported tools, incomplete inputs and unreadable existing files disclos
   assert.equal(checkSource({ root, task: null, call: {} }, focused).skipped, true);
 });
 
+test('apply_patch inspects Add, Update, Move to, and cross-file moves live', () => {
+  const root = project({ 'a.test.js': ordinary, 'old.test.js': focus, 'plain.txt': focus });
+  const runPatch = (patch) =>
+    checkSource({ root, task, call: { tool: 'apply_patch', input: { command: patch } }, detailed: true }, focused);
+
+  // Add File with it.only fires with exact 1-based line
+  const added = runPatch(`*** Begin Patch\n*** Add File: b.test.js\n+const x = 1;\n+${focus.trim()}\n*** End Patch`);
+  assert.equal(added.fires, true);
+  assert.equal(added.file, 'b.test.js');
+  assert.equal(added.line, 2);
+
+  // Move from ineligible .txt into .test.js fires
+  const movedIn = runPatch(`*** Begin Patch\n*** Update File: plain.txt\n*** Move to: moved.test.js\n@@\n ${focus.trim()}\n*** End Patch`);
+  assert.equal(movedIn.fires, true);
+  assert.equal(movedIn.file, 'moved.test.js');
+
+  // Moving an existing focus from deleted old.test.js into new split.test.js in one patch does not false-positive
+  const movedAcross = runPatch(`*** Begin Patch\n*** Delete File: old.test.js\n*** Add File: split.test.js\n+${focus.trim()}\n*** End Patch`);
+  assert.equal(movedAcross.fires, false);
+});
+
 test('live checks keep the HEAD baseline for unchanged matches and detect staged or unstaged growth', () => {
   const root = project({ 'a.test.js': focus, 'base.txt': 'base\n' });
   repo(root);
