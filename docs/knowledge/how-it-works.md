@@ -1,11 +1,12 @@
 ---
 type: knowledge
-summary: "How Collet keeps a session inside one task: the guard, scope by imports, mounting, opening and closing tasks, the Foreman link and the optional language checks; read to predict what Collet will allow, refuse or report."
+summary: "How Collet keeps a session inside one task: running directly from the installed plugin, live 3-host anti-shortcut guards, scope by imports, opening, closing and dropping tasks, binding Foreman entries, optional repo mounting and language checks; read to predict what Collet will allow, refuse or report."
 related_files:
   - README.md
   - hooks/guard.js
   - hooks/session-start.js
   - hooks/handoff.js
+  - scripts/collet.mjs
   - scripts/mount.mjs
   - templates/task.mjs
 ---
@@ -18,56 +19,64 @@ This page says what Collet does to a coding session, part by part. It is for a u
 
 - [What you can do](#what-you-can-do)
 - [The mechanism](#the-mechanism)
-- [Private records and the mount's own writes](#private-records-and-the-mounts-own-writes)
-- [Mounting the harness](#mounting-the-harness)
+- [Private records and Collet's own writes](#private-records-and-collets-own-writes)
+- [Optional repository mount](#optional-repository-mount)
 - [Permission prompts on Claude Code](#permission-prompts-on-claude-code)
-- [Open and close tasks](#open-and-close-tasks)
+- [Open, close and drop tasks](#open-close-and-drop-tasks)
 - [Alongside a planning tool](#alongside-a-planning-tool)
-- [Optional language checks](#optional-language-checks)
+- [Language checks](#language-checks)
 
 ## What you can do
 
+Collet runs directly from the installed plugin via `scripts/collet.mjs` with no setup files copied into your project. Every command accepts `--root <dir>` and `--json` for deterministic `{ ok, code, file, line, message, fix_hint }` output. Projects that also ran an optional mount can use `node .collet/task.mjs` for task commands.
+
 | You want to | What to type |
 | --- | --- |
-| Inspect the task | `node .collet/task.mjs status` |
-| List every task | `node .collet/task.mjs list` |
-| Open a task | `node .collet/task.mjs add --title "..." --why "..." --scope "src/cart.mjs,test/**"` |
-| Add a file the open task needs | `node .collet/task.mjs widen --add <path> --why "<reason>"` |
-| Close the task | `node .collet/task.mjs close --left-out "..." --unverified "..."` |
-| Prove the checks still catch what they claim | `node .collet/checks/run.mjs` |
-| Check the working tree against the open task | `node .collet/checks/run.mjs --live` |
+| Inspect the open task and active language editions | `node "<plugin root>/scripts/collet.mjs" status [--json]` |
+| List every task | `node "<plugin root>/scripts/collet.mjs" list [--json]` |
+| Open a task | `node "<plugin root>/scripts/collet.mjs" add --title "..." --why "..." --scope "src/cart.mjs,test/**" --accept "npm test" [--json]` |
+| Bind a task directly to a Foreman entry | `node "<plugin root>/scripts/collet.mjs" bind <foreman-id> [--scope "..."] [--accept "..."] [--json]` |
+| Add a file the open task needs | `node "<plugin root>/scripts/collet.mjs" widen --add <path> --why "<reason>" [--json]` |
+| Close the task | `node "<plugin root>/scripts/collet.mjs" close --left-out "..." --unverified "..." [--json]` |
+| Cancel an active task with a reason | `node "<plugin root>/scripts/collet.mjs" drop --why "<reason>" [--json]` |
+| Prove the checks still catch what they claim | `node "<plugin root>/scripts/collet.mjs" check [--json]` |
+| Check the working tree against the open task | `node "<plugin root>/scripts/collet.mjs" check --live --strict [--json]` |
 
 These two go to the assistant:
 
 | You want to | Claude Code | Codex | Antigravity |
 | --- | --- | --- | --- |
-| Set Collet up in a project | `/collet:task-harness` | `$task-harness` | `/task-harness` |
-| Add a check for a recurring mistake | `/collet:check-writer help me catch skipped tests` | `$check-writer` | `/check-writer` |
+| Open a task, report status, or run an optional mount | `/collet:task-harness` | `$task-harness` | `/task-harness` |
+| Add a custom check for a recurring mistake | `/collet:check-writer help me catch skipped tests` | `$check-writer` | `/check-writer` |
 
-Every session knows its task, its files and how the task ends. A task cannot close while a change outside its files stands, and finished means a command passed, not that a summary says so. Add a check when a mistake repeats.
+Every session knows its task, its files and how the task ends. A task cannot close while a change outside its files stands, and finished means a command passed, not that a summary says so. Add a custom check when a mistake repeats.
 
 ## The mechanism
 
-Mounting creates `.collet/` in your project and adds a rules block to `AGENTS.md`. A task names its files and its acceptance command. `node .collet/task.mjs close` checks the working tree against the task, then runs that command.
+Collet runs directly from the installed plugin without copying template scripts into your project. Only `.collet/ledger.jsonl` is written when you open or bind a task. A task names its allowed files and acceptance command, and `close` checks the working tree against the task before running that command.
 
 - **Finished is not an opinion.** Closing runs the accept command itself. A non-zero exit leaves the task open.
-- **Drift is caught at close, or refused as it happens when the project asks for that.** A write outside the open task goes ahead with a note that names the path. `close` then fails until the task is widened or the change is undone. With `refuse_out_of_scope_writes` set to `true`, the guard refuses that write instead. The harness's own files and an edit a check catches are refused either way.
-- **The guard reads what it can read with certainty.** Write tools, patches and these shell forms: redirects, `cp`, `mv`, `rm`, `tee`, `sed -i` and the common PowerShell cmdlets. It also reads `rm -rf` on a directory.
+- **Out-of-scope edits are refused live by default.** While a task is open, the guard blocks writes outside the task's allowed files right away (`refuse_out_of_scope_writes` defaults to `true`). Setting `refuse_out_of_scope_writes` to `false` in `.collet/config.json` switches to warn-only mode, letting writes proceed with a note and failing at `close`. The harness's own files and anti-shortcut checks refuse either way.
+- **Anti-shortcut checks stay always on across all three hosts.** Live source checks from all six language bundles run directly from the plugin on Claude Code (`Write`, `Edit`, `MultiEdit`), Codex (`apply_patch`), and Antigravity (`write_file`, `edit_file`, and legacy file tools), even when no task is open (unless `.collet/off` is present).
+- **The guard reads what it can read with certainty.** File tools, Codex patches and these shell forms: redirects, `cp`, `mv`, `rm`, `tee`, `sed -i` and the common PowerShell cmdlets. It also reads `rm -rf` on a directory.
 - **JavaScript, TypeScript, Python and Rust imports expand the list.** Name the module that owns the behaviour, and Collet adds its relative imports (`import`/`require`, Python `from .mod import …` and Rust `mod name;`), one level deep, with a reason for each. It stops after 12 added files, so check a module with more imports yourself. For other languages, derive the scope by reading the code.
 - **Covered means caught.** Every check ships with a planted mistake and a near miss, a lookalike it must leave alone. A failed pair is reported and never counted as coverage.
 - **Closing needs the scope held and the command green.** It first checks the changed files against the task, including untracked ones, against the Git baseline, then runs the accept command. Either half failing leaves the task open, and a check that cannot run also prevents closing.
+- **Dropping ends a task cleanly.** When priorities change, `drop --why "<reason>"` closes the active task as dropped in `.collet/ledger.jsonl` without requiring a passing accept command.
 
-With hooks active, the session receives its task at startup, recognized writes are guarded, and a handoff is written before compaction so a compacted session keeps the open task. Antigravity wires only the write guard; its rules block and `node .collet/task.mjs status` provide task context.
+With hooks active, Claude Code and Codex receive the open task at startup, guard recognized writes across all three hosts, and write a handoff before compaction so a compacted session keeps the open task. Antigravity wires the write and anti-shortcut guard; `collet.mjs status` (and an optional rules block) provides task context.
 
-## Private records and the mount's own writes
+## Private records and Collet's own writes
 
-The mount's own writes are not task changes: `.collet/` and the rules block between its markers in `AGENTS.md`, `CLAUDE.md` or `.cursor/rules/collet.md`. The first task can therefore close before you commit the mount. A planning tool's `ROADMAP.jsonl` and `.foreman/` do not count either. Any other change outside the scope keeps the task open, including your own text in those files.
+Collet's own state writes are not task changes: `.collet/` and any optional mount's rules block between its markers in `AGENTS.md`, `CLAUDE.md` or `.cursor/rules/collet.md`. A task can therefore close before you commit `.collet/`. A planning tool's `ROADMAP.jsonl` and `.foreman/` do not count either. Any other change outside the scope keeps the task open, including your own text in those files.
 
 A write under `docs/tasks/`, `docs/decisions/`, `docs/knowledge/private/` or `docs/apis/private/` is a private record, not a task change, when Git ignores the path and holds no tracked file there. Some names stay refused ignored or not: any path with a name that starts with a dot, any `AGENTS*.md` or `CLAUDE*.md`, and any name that holds a colon or ends in a dot or space.
 
-## Mounting the harness
+## Optional repository mount
 
-Ask the session to mount the harness using your host's invocation:
+Most projects need no repository mount: Collet runs directly from the installed plugin via `scripts/collet.mjs`. Run `scripts/mount.mjs` only when you explicitly want committed `.collet/` scripts, an `AGENTS.md` rules block, custom project checks in `.collet/checks/`, or Claude Code `permissions.ask` rules.
+
+Ask the session to open a task or mount the harness using your host's invocation:
 
 | Host | Request |
 | --- | --- |
@@ -75,7 +84,7 @@ Ask the session to mount the harness using your host's invocation:
 | Codex | `$task-harness` |
 | Antigravity | `/task-harness` |
 
-The skill establishes your project details, first task, scope and real acceptance command before mounting. It creates `.collet/`, fills in `.collet/config.json`, adds the rules block, opens the task and reports the fixture check results, stopping before performing the task itself. When you run `mount.mjs` directly, fill in `.collet/config.json` first: a task cannot be opened while the `project` line or the `accept` command is still a placeholder.
+When you choose to mount, the skill establishes your project details, first task, scope and real acceptance command before writing `.collet/`, filling in `.collet/config.json`, adding the rules block, opening the task and reporting the fixture check results, stopping before performing the task itself. When you run `mount.mjs` directly, fill in `.collet/config.json` first: `node .collet/task.mjs` cannot open a task while the `project` line or the `accept` command is still a placeholder.
 
 The rules block always goes into `AGENTS.md`. It also goes into `CLAUDE.md` when that file exists, and into `.cursor/rules/collet.md` when `.cursor/` exists. The mount never creates a `CLAUDE.md`. A `CLAUDE.md` that imports `AGENTS.md` with an `@AGENTS.md` or `@./AGENTS.md` line outside a code block or code span gets no copy, because it already loads the block from there. A block an earlier mount left in it is emptied down to its markers, and the text around them is kept.
 
@@ -87,42 +96,49 @@ Commit what lands in `.collet/`: its `.gitignore` already leaves out what is der
 
 On Claude Code, the skill can also offer permission ask rules for each `ask_first` item with a clear command, such as `Bash(npm publish *)` and `PowerShell(npm publish *)`. A rule guards only the shell tool it names, so both are offered and you confirm each one. The mount adds the rules you confirm to `permissions.ask` in the project's `.claude/settings.json`, keeping everything already there. With no confirmed rule it writes no settings file. It never touches your user settings, `.claude/settings.local.json` or another host's configuration. A headless run cannot answer the prompt such a rule raises, so the host refuses the matching command there.
 
-A project that already mounted Collet keeps its own copy of the scripts until you mount again, also after you update the plugin.
+A project that mounted Collet keeps its own copy of the scripts until you mount again, also after you update the plugin.
 
 ## Permission prompts on Claude Code
 
-Claude Code's Auto permission mode lets a classifier answer most permission prompts. To answer each tool call yourself, including `widen` and `close`, start with `claude --permission-mode manual`. Answering No to a prompt ends the turn at once until you send a message.
+Claude Code's Auto permission mode lets a classifier answer most permission prompts. To answer each tool call yourself, including `widen`, `close` and `drop`, start with `claude --permission-mode manual`. Answering No to a prompt ends the turn at once until you send a message.
 
-## Open and close tasks
+## Open, close and drop tasks
 
-Task commands run from the project directory. For a project containing `src/cart.mjs`:
+Run task commands from the project directory (or pass `--root <dir>`). For a project containing `src/cart.mjs`:
 
 ```shell
-node .collet/task.mjs add --title "Round the cart total" --why "Prices show three decimals" --scope "src/cart.mjs"
-node .collet/task.mjs close --left-out "currency formatting" --unverified "nobody ran this against real prices"
+node "<plugin root>/scripts/collet.mjs" add --title "Round the cart total" --why "Prices show three decimals" --scope "src/cart.mjs" --accept "npm test"
+node "<plugin root>/scripts/collet.mjs" close --left-out "currency formatting" --unverified "nobody ran this against real prices"
+node "<plugin root>/scripts/collet.mjs" drop --why "Superseded by pricing rewrite"
 ```
 
-`add` prints the open task, its scope and the accept command. Reads outside the scope are always allowed. `close` requires the `--left-out` and `--unverified` lines. It records them in the task ledger and appends them to `.collet/unverified.md`.
+`add` prints the open task, its scope and the accept command, writing only `.collet/ledger.jsonl`. Reads outside the scope are always allowed. `close` requires the `--left-out` and `--unverified` lines; it records them in the task ledger and appends them to `.collet/unverified.md` for unlinked tasks. `drop` requires `--why` and records the task as dropped so you can move on cleanly. Add `--json` to any command for structured `{ ok, code, file, line, message, fix_hint }` output.
 
 When a guard refuses a write, it names the path and the remedy that fits the refusal:
 
 - For a file the stated task needs, widen the task with a recorded reason. Ask the person first when that file goes beyond their request. A file the task does not need stays out, even when the person asks for it: the session leaves it unchanged and names it in its summary.
-- For a harness file, change it between tasks. While a task is open, writes under `.collet/` are refused, except `.collet/unverified.md`, and widening does not lift that. Close the task, write the check, let `node .collet/checks/run.mjs` admit it, then open the next task.
+- For a harness file, change it between tasks. While a task is open, writes under `.collet/` are refused, except `.collet/unverified.md`, and widening does not lift that. Close or drop the task, write the check, let `check` admit it, then open the next task.
 - For an edit that a check caught, fix the edit.
 
 ## Alongside a planning tool
 
-A planning tool that keeps `ROADMAP.jsonl` or `.foreman/` owns the plan. Collet owns the session boundary: the open task's files and the accept command. A project with a roadmap mounts like any other, and Collet never reads the roadmap or enforces the files an entry lists.
+A planning tool that keeps `ROADMAP.jsonl` or `.foreman/` owns the plan. Collet owns the session boundary: the open task's files and the accept command. Collet never modifies `ROADMAP.jsonl` or `.foreman/`.
 
-To tie a task to an entry of [Foreman](https://github.com/V-Songbird/foreman), the roadmap plugin from the same marketplace, open it with `--foreman <id>`. The id has 1 to 64 letters, digits, `.`, `_` or `-`, and starts with a letter or digit. The id is only a label, shown by `status` and `list`. If the entry's handoff names a verification command, pass it as `--accept`.
+To tie a task directly to an entry of [Foreman](https://github.com/V-Songbird/foreman), the roadmap plugin from the same marketplace, run `bind`:
 
-When that task closes with its checks and accept command passing, `close` prints the Foreman step that marks the entry `awaiting_acceptance`. It carries `<commit sha>` and `<Foreman plugin root>` for you to fill in after committing. Collet does not run it and does not change the roadmap files. A failing close, or a task opened without `--foreman`, prints no step.
+```shell
+node "<plugin root>/scripts/collet.mjs" bind <foreman-id> [--scope "src/cart.mjs,test/**"] [--accept "npm test"] [--roadmap ROADMAP.jsonl] [--json]
+```
 
-For a task with an id, what nobody checked belongs in the entry's `unverified:` note lines. A passing close prints the `--unverified` text and then the `--left-out` text for you to add there, and writes neither to `.collet/unverified.md`. The scope check never refuses a write to `ROADMAP.jsonl` or `.foreman/`.
+`bind` reads `ROADMAP.jsonl` without editing it, pulls the entry's `title`, `why`, `planned_touches`, and verification command when present, and opens a Collet task linked to `<foreman-id>`. You can also pass `--foreman <id>` on `add`. The id has 1 to 64 letters, digits, `.`, `_` or `-`, and starts with a letter or digit, and `status` and `list` show it.
 
-## Optional language checks
+When that linked task closes with its checks and accept command passing, `close` prints the Foreman step that marks the entry `awaiting_acceptance`. It carries `<commit sha>` and `<Foreman plugin root>` for you to fill in after committing. Collet does not run it and does not change the roadmap files. A failing close, a dropped task, or a task opened without a Foreman link prints no step.
 
-Optional bundles catch patterns that weaken the command that finishes a task, such as skipped tests, empty test bodies, blanket suppressions and commands that hide test failures. They read source text and need no toolchain.
+For a linked task, what nobody checked belongs in the entry's `unverified:` note lines. A passing close prints the `--unverified` text and then the `--left-out` text for you to add there, and writes neither to `.collet/unverified.md`. The scope check never refuses a write to `ROADMAP.jsonl` or `.foreman/`.
+
+## Language checks
+
+Built-in language bundles catch patterns that weaken the command that finishes a task, such as skipped tests, empty test bodies, blanket suppressions and commands that hide test failures. They read source text directly from the installed plugin and need no toolchain or repository mount.
 
 | Language | Checks | Detected at the project root by any of |
 | --- | --- | --- |
@@ -133,7 +149,13 @@ Optional bundles catch patterns that weaken the command that finishes a task, su
 | JVM | 6 | `build.gradle.kts`, `build.gradle`, `settings.gradle.kts`, `settings.gradle`, `pom.xml` or `gradlew` |
 | .NET | 9 | `*.csproj`, `*.sln`, `*.slnx`, `Directory.Build.props`, `Directory.Packages.props`, `global.json` or `nuget.config` |
 
-Ask the skill to mount with the checks for tests and verification settings. From a clone of this repository the same mount is:
+Live hooks automatically apply every matching language bundle to edited files across Claude Code, Codex and Antigravity. To prove or run them manually from the CLI:
+
+```shell
+node "<plugin root>/scripts/collet.mjs" check --live --strict --json
+```
+
+To copy the detected language checks into a mounted project's `.collet/checks/` directory instead, pass `--checks` to `mount.mjs`:
 
 ```shell
 node scripts/mount.mjs "<project-directory>" --accept "npm test" --checks
@@ -141,7 +163,7 @@ node scripts/mount.mjs "<project-directory>" --accept "npm test" --checks
 
 It selects every language detected at the project root, proves each example pair before writing, then runs the pairs in the mounted project. A failed pair exits non-zero. Failures are recorded in `.collet/checks/discarded.json`, which does not disable a check. If no supported bundle is detected, mounting with `--checks` refuses before writing anything.
 
-The mount takes these options:
+The optional mount takes these options:
 
 | Option | Effect |
 | --- | --- |

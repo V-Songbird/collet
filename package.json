@@ -1,5 +1,18 @@
 {
   "name": "collet",
+  "description": "Keeps your coding assistant inside one task with no setup files to copy: blocks stray edits and skipped tests live across Claude Code, Codex and Antigravity, links Foreman tasks, and waits until your check passes.",
+  "keywords": [
+    "harness",
+    "scope",
+    "guardrails",
+    "checks",
+    "tasks",
+    "foreman",
+    "handoff",
+    "claude-code",
+    "codex",
+    "antigravity"
+  ],
   "private": true,
   "type": "module",
   "bin": {

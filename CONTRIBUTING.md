@@ -36,18 +36,18 @@ README.md                # the front page: what it is, install, limits, results
 docs/
 └── knowledge/           # how-it-works.md, install.md, settings.md, limits.md and benchmarks.md
 skills/                  # skills read by every host
-├── task-harness/        # mounts the harness and reports on it
+├── task-harness/        # opens and reports tasks via collet.mjs, or mounts the optional harness
 └── check-writer/        # adds a check
 hooks/
 ├── hooks.json           # Claude Code event wiring
 ├── codex-hooks.json     # Codex event wiring
-├── guard.js             # the write guard
+├── guard.js             # the 3-host write and anti-shortcut guard
 ├── session-start.js     # puts the open task into a session
 └── handoff.js           # writes the handoff before compaction
-scripts/                 # mount.mjs and catalogue.mjs
+scripts/                 # collet.mjs (plugin CLI), mount.mjs and catalogue.mjs
 └── git-hooks/           # the commit gates and the README nav check
-templates/               # what a mount copies into a project's .collet/
-catalogue/               # optional language check bundles
+templates/               # runtime modules used by collet.mjs and hooks, and optional mount copies
+catalogue/               # language anti-shortcut check bundles
 evals/                   # eval cases for `claude plugin eval`, with fixture scripts and graders
 tests/                   # the node:test suite
 ```
@@ -60,7 +60,7 @@ The README is the front page. The pages under `docs/knowledge/` hold the detail 
 
 **Skills are instruction files read by every host.** A change to a `SKILL.md` changes how Claude Code, Codex and Antigravity read the skill. Be precise, and try the affected skill in a real session of each host before a release.
 
-**Templates are copied into every project that mounts Collet.** A change under `templates/` changes each later mount; cover it with a test and say so in the release notes.
+**Templates power both direct runs and optional mounts.** A change under `templates/` affects `scripts/collet.mjs`, the hooks, and each later mount; cover it with a test and say so in the release notes.
 
 **Hooks run on matching tool calls and session events.** Keep them fast, keep network calls out, and test on Windows, Linux and macOS. A new hook event needs an entry in `hooks/hooks.json`, `hooks/codex-hooks.json` and, when Antigravity has the event, the root `hooks.json`. Codex users must review and trust a new or changed hook in `/hooks`; say so in the release notes. Each Codex hook has one `command` and no `commandWindows`, because Codex fills in `${PLUGIN_ROOT}` itself.
 

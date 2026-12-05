@@ -1,7 +1,7 @@
 {
   "name": "collet",
   "version": "0.8.8-alpha",
-  "description": "Mechanical task boundaries and proven checks for Claude Code, Codex and Antigravity: locks edits to one open task's files, blocks skipped tests across 6 languages, and requires a green accept command.",
+  "description": "Keeps your coding assistant inside one task with no setup files to copy: blocks stray edits and skipped tests live across Claude Code, Codex and Antigravity, links Foreman tasks, and waits until your check passes.",
   "author": {
     "name": "Victor Villegas",
     "email": "victor.villegas@tuta.com"
@@ -15,6 +15,8 @@
     "scope",
     "guardrails",
     "checks",
+    "tasks",
+    "foreman",
     "handoff",
     "AGENTS.md",
     "antigravity"

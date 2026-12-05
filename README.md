@@ -18,26 +18,19 @@
 
 ## What does it do?
 
-Collet is an add-on for Claude Code, the AI assistant that writes code for you. It holds each session inside one open task and its closing check.
+Collet is an add-on for Claude Code, the AI assistant that writes code for you. It locks each chat to one task until your check passes.
 
-Prompt rules ask the assistant to stay in scope, then let stray `package.json` edits and skipped tests slip through anyway. Collet enforces the boundary mechanically across `JS/TS`, `Python`, `Go`, `Rust`, `JVM` and `.NET`.
+Prompt rules ask nicely, then let stray `package.json` edits and skipped tests slip through. Collet blocks them live across Claude Code, Codex and Antigravity, with no setup files to copy.
 
-Each task names its allowed files and acceptance command. Collet intercepts stray edits or `{ skip: true }` shortcuts, and refuses to close until your command exits `0`.
+Each task names allowed files and a check. Collet guards six languages live, links Foreman tasks, and lets you drop a task with a reason.
 
 <p align="center"><img src="assets/mascot.svg" alt="Ember works inside the boundary of one task. An edit to a file outside it is flagged. Once that edit is gone, the check passes and the task closes." width="700"></p>
 
 *Ember is the mascot of the Foundry plugins. The scene is an illustration, not a measurement.*
 
-**You ask:** open a task for the cart file, then close it.
+**You ask:** open a task for `src/cart.mjs` checked by `npm test`.
 
-**You get:** two commands, shown as an illustration:
-
-```shell
-node .collet/task.mjs add --title "Round the cart total" --why "Prices show three decimals" --scope "src/cart.mjs"
-node .collet/task.mjs close --left-out "currency formatting" --unverified "nobody ran this against real prices"
-```
-
-`close` fails while a change sits outside `src/cart.mjs`, or while the closing command fails.
+**You get:** stray edits and skipped tests stop live, and closing waits until `npm test` passes. This is an illustration.
 
 <details>
 <summary>Watch Collet block stray edits and skipped tests</summary>
@@ -48,7 +41,7 @@ node .collet/task.mjs close --left-out "currency formatting" --unverified "nobod
 
 ## Install
 
-You need Claude Code 2.1.323 or later and [Node.js](https://nodejs.org) 22 or later to run Collet's helpers. You also need Git and one saved snapshot (commit).
+You need Claude Code 2.1.323 or later, [Node.js](https://nodejs.org) 22 or later (runs Collet), and Git with one commit.
 
 1. Open Claude Code.
 2. Type these two lines, one at a time:
@@ -68,12 +61,12 @@ To get a new version, follow [Update](docs/knowledge/install.md#update).
 
 ## How to use it
 
-- **`/collet:task-harness`** sets Collet up in your project, once.
-- **Fill in `.collet/config.json`.** Say what the project is and which command proves a task is done.
-- **`node .collet/task.mjs status`** shows the open task.
-- **`/collet:check-writer help me catch skipped tests`** adds a check for a repeated mistake.
+- **`/collet:task-harness`** opens a task or checks status, with no setup files to copy.
+- **"Link Foreman task 42"** binds a task directly to that roadmap entry.
+- **"Drop this task because ..."** cancels an active task and records why.
+- **`/collet:check-writer help me catch skipped tests`** adds a custom check for a repeated mistake.
 
-[Collet settings](docs/knowledge/settings.md) lists every setting.
+Codex and Antigravity use [other names](docs/knowledge/how-it-works.md#what-you-can-do). Most people never change a setting; [Collet settings](docs/knowledge/settings.md) lists each switch.
 
 ## Does it work?
 
@@ -91,12 +84,10 @@ No Codex or Antigravity session has been measured yet. Results vary between runs
 
 ## Good to know
 
-Collet is experimental. It has no support or stability promise, and it can change or disappear.
-
-- **No open task means no checking.** This is on purpose.
-- **A stray edit may be caught late.** By default, it is caught when you close the task.
-- **Some writes slip through.** A file path built by a shell command may go unseen.
-- **A passing command is not proof.** The work may still be wrong.
+- **Stray edits stop right away.** Out-of-scope writes are blocked during a task, unless you pick warn-only mode.
+- **Shortcut checks stay on.** Live checks catch skipped tests across all three hosts unless `.collet/off` exists.
+- **Some shell writes wait for close.** Dynamic shell paths can pass the guard, then fail at close.
+- **A green check is not proof.** It confirms the command passed in scope; still review code.
 
 [Collet limits](docs/knowledge/limits.md) lists every limit in full.
 
