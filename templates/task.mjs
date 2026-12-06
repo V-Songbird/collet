@@ -16,6 +16,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -648,10 +649,18 @@ switch (command) {
 }
 }
 
+const realOrResolve = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
 const isMain = () => {
   if (!process.argv[1]) return false;
-  const a = resolve(process.argv[1]);
-  const b = fileURLToPath(import.meta.url);
+  const a = realOrResolve(process.argv[1]);
+  const b = realOrResolve(fileURLToPath(import.meta.url));
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 };
 
