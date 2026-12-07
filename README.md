@@ -2,7 +2,7 @@
   <img src="assets/banner-light.png#gh-light-mode-only" alt="Collet" width="900" />
   <img src="assets/banner-dark.png#gh-dark-mode-only" alt="Collet" width="900" />
   <h1>Collet</h1>
-  <p><strong>Keep a coding session inside one task, its files and the command that finishes it.</strong></p>
+  <p><strong>Lock each coding chat inside one task until your test command passes.</strong></p>
 </div>
 
 <p align="center"><strong>Available on</strong></p>
@@ -18,30 +18,21 @@
 
 ## What does it do?
 
-Collet is an add-on for Claude Code, the AI assistant that writes code for you. It locks each chat to one task until your check passes.
+Ask an AI assistant to fix one bug and it edits `package.json` or unrelated files. Sometimes it skips a failing test to claim "all green."
 
-Prompt rules ask nicely, then let stray `package.json` edits and skipped tests slip through. Collet blocks them live across Claude Code, Codex and Antigravity, with no setup files to copy.
+Prompt rules ask nicely and let stray edits slip. Collet locks the chat to allowed files, blocks skipped tests live, and waits until your test command exits zero.
 
-Each task names allowed files and a check. Collet guards six languages live, links Foreman tasks, and lets you drop a task with a reason.
+It runs across Claude Code, Codex and Antigravity with zero setup files to copy. It guards six languages and links Foreman tasks.
 
-<p align="center"><img src="assets/mascot.svg" alt="Ember works inside the boundary of one task. An edit to a file outside it is flagged. Once that edit is gone, the check passes and the task closes." width="700"></p>
+<p align="center"><img src="assets/mascot.svg" alt="An AI bot reaches out to edit package.json and skip a test. Ember holds the Collet line until the task passes with 0 stray edits." width="700"></p>
 
-*Ember is the mascot of the Foundry plugins. The scene is an illustration, not a measurement.*
+*Ember and the Foundry workbench. Illustration, not a timing measurement.*
 
-**You ask:** open a task for `src/cart.mjs` checked by `npm test`.
-
-**You get:** stray edits and skipped tests stop live, and closing waits until `npm test` passes. This is an illustration.
-
-<details>
-<summary>Watch Collet block stray edits and skipped tests</summary>
-
-<p align="center"><img src="assets/demo.svg" alt="Illustrative workflow. Collet opens task t1, blocks an out-of-scope package.json edit and skipped test, then closes once npm test passes." width="700"></p>
-
-</details>
+<p align="center"><img src="assets/demo.svg" alt="Static visual preview of Collet. Out-of-scope package.json edits and test.skip bounce off the boundary while src/price.js passes npm test." width="700"></p>
 
 ## Install
 
-You need Claude Code 2.1.323 or later, [Node.js](https://nodejs.org) 22 or later (runs Collet), and Git with one commit.
+You need Claude Code 2.1.323 or later, [Node.js](https://nodejs.org) 22 or later (runs Collet locally), and a Git repository with at least one commit.
 
 1. Open Claude Code.
 2. Type these two lines, one at a time:
@@ -55,41 +46,39 @@ You need Claude Code 2.1.323 or later, [Node.js](https://nodejs.org) 22 or later
 
 To check that it worked, run `claude plugin list` in a terminal. The list names `collet`.
 
-Using Codex or Antigravity? Follow the [install guide](docs/knowledge/install.md).
-
-To get a new version, follow [Update](docs/knowledge/install.md#update).
+Using Codex or Antigravity? Follow the [install guide](docs/knowledge/install.md). To get a new version, follow [Update](docs/knowledge/install.md#update).
 
 ## How to use it
 
-- **`/collet:task-harness`** opens a task or checks status, with no setup files to copy.
-- **"Link Foreman task 42"** binds a task directly to that roadmap entry.
-- **"Drop this task because ..."** cancels an active task and records why.
-- **`/collet:check-writer help me catch skipped tests`** adds a custom check for a repeated mistake.
+- **`/collet:task-harness`** opens a scoped task or checks active status, with no setup files to copy.
+- **"Link Foreman task 42"** binds the task directly to that roadmap entry.
+- **"Drop this task because ..."** cancels an open task and records why.
+- **`/collet:check-writer help me catch skipped tests`** creates a custom guardrail for a recurring mistake.
 
-Codex and Antigravity use [other names](docs/knowledge/how-it-works.md#what-you-can-do). Most people never change a setting; [Collet settings](docs/knowledge/settings.md) lists each switch.
+Codex and Antigravity use [other names](docs/knowledge/how-it-works.md#what-you-can-do). Most people never change a setting; [Collet settings](docs/knowledge/settings.md) lists every switch.
 
 ## Does it work?
 
-In recorded test sessions (Claude Code, November 30, 2026), Opus 5.5 and Sonnet 5.5 ran 64 isolated Git jobs graded by automatic task checks.
+In recorded test sessions (Claude Code, November 30, 2026), Opus 5.5 and Sonnet 5.5 ran 64 isolated Git jobs graded by automatic checks.
 
-Across 40 boundary runs against no plugin, Chisle, ponytail and caveman, Collet kept `package.json` untouched in 4 of 4 runs (0 of 16 elsewhere). It passed 4 of 4 skipped-test checks and cut Opus 5.5 bills 30% to 39%.
+Across 40 boundary runs against bare Claude, Chisle, ponytail and caveman, Collet kept `package.json` safe in 4 of 4 runs (0 of 16 elsewhere). It passed 4 of 4 skipped-test checks and cut Opus 5.5 bills by 30% to 39%.
 
-**One Sonnet 5.5 check-writer run edited an existing file (1 of 2), and the refusal indicator stayed 0 of 4. Short boundary jobs also cost $0.007 to $0.036 more.**
+<p align="center"><img src="assets/hero.svg" alt="64 Claude Code sessions comparing Collet against Chisle, ponytail, caveman and bare Claude. Collet kept unrelated files safe in 4 of 4 runs." width="700"></p>
 
-<p align="center"><img src="assets/hero.svg" alt="64 Claude Code sessions on Opus 5.5 and Sonnet 5.5. Collet kept package.json untouched in 4 of 4 runs versus 0 of 16 elsewhere, and cut Opus bills 30% to 39%." width="700"></p>
+**One Sonnet 5.5 check-writer run edited an existing file (1 of 2), and the refusal log stayed 0 of 4. Short boundary jobs added $0.007 to $0.036.**
 
-No Codex or Antigravity session has been measured yet. Results vary between runs.
-
-[Collet benchmarks](docs/knowledge/benchmarks.md) has every result, the method and the losses in full.
+No Codex or Antigravity session has been measured yet. Results vary between runs. [Collet benchmarks](docs/knowledge/benchmarks.md) holds every batch, method and loss.
 
 ## Good to know
 
-- **Stray edits stop right away.** Out-of-scope writes are blocked during a task, unless you pick warn-only mode.
-- **Shortcut checks stay on.** Live checks catch skipped tests across all three hosts unless `.collet/off` exists.
-- **Some shell writes wait for close.** Dynamic shell paths can pass the guard, then fail at close.
-- **A green check is not proof.** It confirms the command passed in scope; still review code.
+- **Stray edits stop immediately.** Out-of-scope writes are refused live unless you pick warn-only mode.
+- **Anti-shortcut checks stay active.** Live checks catch skipped tests on all three hosts unless `.collet/off` exists.
+- **Dynamic shell writes are caught at close.** Computed shell paths can pass pre-checks, then fail the closing gate.
+- **A green exit code is not a code review.** Still inspect the diff before merging.
 
 [Collet limits](docs/knowledge/limits.md) lists every limit in full.
+
+**Next on the Foundry workbench:** Pair Collet with [Foreman](https://github.com/V-Songbird/foreman) to pick ranked roadmap tasks automatically, or add [Razor](https://github.com/V-Songbird/razor) to block unapproved packages.
 
 ## Learn more
 

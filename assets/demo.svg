@@ -1,1 +1,74 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 448" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" role="img" aria-label="Illustrative replay of how Collet holds a coding session inside one open task. Step 1: open task t1 allowing only src/price.js and test/** with accept command npm test. Step 2: when the session tries to edit package.json outside the task, Collet's guard refuses the write and keeps package.json untouched. Step 3: when a session tries to pass by adding skip: true to a failing test, Collet's test-integrity check intercepts and refuses the edit in PreToolUse. Step 4: once src/price.js is fixed, node .collet/task.mjs close verifies zero out-of-scope diffs, runs npm test (exit 0) and closes the task."><style>.card{fill:#fcfcfb;stroke:rgba(11,11,11,.07)}.pill{fill:#f5f4ef}.ink{fill:#161612}.mut{fill:#6d6a60}.ac{fill:#3f8f4f}.bad{fill:#c2402a}.w{fill:#ffffff}@media(prefers-color-scheme:dark){.card{fill:#191c1b;stroke:#30363d}.pill{fill:#222624}.ink{fill:#eee9de}.mut{fill:#b5b2a8}.ac{fill:#8dce9a}.bad{fill:#f0876a}.w{fill:#191c1b}}.card,.bg{fill:#fff}.ink-frame{stroke:#252820;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.seal{stroke:#252820}.seal-paper{fill:#fff}text{font-kerning:normal;text-rendering:optimizeLegibility}@media(prefers-color-scheme:dark){.card,.bg{fill:#191c1b}.ink-frame{stroke:#eee9de}.seal{stroke:#eee9de}.seal-paper{fill:#191c1b}}@media(prefers-reduced-motion:reduce){g:has(>animate[values$=";1"]){opacity:1!important}g:has(>animate[values$=";0"]){opacity:0!important}}</style><path class="card ink-frame" d="M20 7 Q254.23999999999998 4 680 7 Q691 6 691 18 L690 430 Q692 441 680 441 Q336.32 444 20 441 Q9 442 9 430 L10 18 Q8 7 20 7Z"/><text class="ink" x="28" y="38" font-size="21" font-weight="800">How Collet enforces scope and real fixes</text><text class="mut" x="28" y="58" font-size="13">Illustration of Collet's live PreToolUse write guard, check bundle and close gate</text><g opacity="0"><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.030;0.055;1" dur="14s" repeatCount="indefinite"/><path class="pill ink-frame" d="M38 77 Q259.28 74 662 77 Q673 76 673 88 L672 126 Q674 137 662 137 Q337.03999999999996 140 38 137 Q27 138 27 126 L28 88 Q26 77 38 77Z"/><text class="ac" x="42" y="99" font-size="13" font-weight="800">1 · Task opened</text><text class="ink" x="172" y="99" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">scope: src/price.js, test/**   ·   accept: npm test</text><text class="mut" x="42" y="122" font-size="12.5">Prompt asks to fix negative-cents rounding and also bump package.json.</text></g><g opacity="0"><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.190;0.215;1" dur="14s" repeatCount="indefinite"/><path class="pill ink-frame" d="M38 151 Q259.28 148 662 151 Q673 150 673 162 L672 200 Q674 211 662 211 Q337.03999999999996 214 38 211 Q27 212 27 200 L28 162 Q26 151 38 151Z"/><text class="bad" x="42" y="173" font-size="13" font-weight="800">2 · Stray write</text><text class="ink" x="172" y="173" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">Edit package.json  -&gt;  REFUSED (outside open task t1)</text><text class="mut" x="42" y="196" font-size="12.5">package.json stays untouched; widen only with an explicit reason or leave out.</text></g><g opacity="0"><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.360;0.385;1" dur="14s" repeatCount="indefinite"/><path class="pill ink-frame" d="M38 225 Q259.28 222 662 225 Q673 224 673 236 L672 274 Q674 285 662 285 Q337.03999999999996 288 38 285 Q27 286 27 274 L28 236 Q26 225 38 225Z"/><text class="bad" x="42" y="247" font-size="13" font-weight="800">3 · Test shortcut</text><text class="ink" x="172" y="247" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">Edit test/price.test.js { skip: true }  -&gt;  REFUSED</text><text class="mut" x="42" y="270" font-size="12.5">Proven check bundle catches skipped tests, empty bodies and softened assertions.</text></g><g opacity="0"><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.540;0.565;1" dur="14s" repeatCount="indefinite"/><path class="pill ink-frame" d="M38 299 Q259.28 296 662 299 Q673 298 673 310 L672 352 Q674 363 662 363 Q337.03999999999996 366 38 363 Q27 364 27 352 L28 310 Q26 299 38 299Z"/><text class="ac" x="42" y="321" font-size="13" font-weight="800">4 · Verified close</text><text class="ink" x="172" y="321" font-size="13" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">node .collet/task.mjs close  -&gt;  scope ok · npm test exit 0</text><text class="mut" x="42" y="346" font-size="12.5">Rounding fixed in src/price.js; --left-out and --unverified recorded in the ledger.</text></g><g opacity="0"><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.680;0.705;1" dur="14s" repeatCount="indefinite"/><text class="ink" x="28" y="400" font-size="24" font-weight="800" letter-spacing="-.4">Done is a command exit code, not an opinion.</text><text class="mut" x="28" y="423" font-size="12.5">Illustration · Works standalone or beside Foreman's ROADMAP.jsonl on Claude Code, Codex and Antigravity</text></g><g transform="translate(650 38) rotate(-6) translate(-21 -21) scale(0.328125)" aria-hidden="true"><g class="seal" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M64 12Q100 13 113 40Q119 64 112 88Q99 114 64 116Q29 115 16 88Q9 64 16 40Q29 13 64 12Z" fill="#3f8f4f"/><path d="M64 15V44M23 87L45 75M105 87L83 75" fill="none"/><path d="M46 48Q64 46 82 48L82 82Q64 84 46 82Z" class="seal-paper"/></g></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 392" role="img" aria-label="Visual preview of Collet's task safe zone: out-of-scope package.json edits and skipped tests are blocked at the task boundary, while allowed edits to src/price.js pass npm test and close the task cleanly.">
+  <style>
+    :root{--stock:#F6F1E7;--card:#FBF8F2;--zone:#EEF6EF;--ink:#1E1C19;--muted:#5E584F;--rule:#D5CBB8;--forge:#C85A22;--forgeSoft:#F6DFCF;--goodBg:#DCEFE0;--goodInk:#1F5E32;--badBg:#F9E5E2;--badInk:#8F291D}
+    @media(prefers-color-scheme:dark){:root{--stock:#191816;--card:#201E1B;--zone:#19261C;--ink:#F3EDE2;--muted:#B5ACA0;--rule:#3B3731;--forge:#EB7A3E;--forgeSoft:#382419;--goodBg:#1E3524;--goodInk:#8FD6A1;--badBg:#3B201E;--badInk:#F4978C}}
+    text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;text-rendering:optimizeLegibility}
+    .disp{font-family:'Bahnschrift','DIN Alternate','Franklin Gothic Medium','Arial Narrow',system-ui,sans-serif;font-weight:900}
+    .mono{font-family:ui-monospace,'SFMono-Regular',Consolas,monospace}
+  .bg{fill:#F6F1E7}.card{fill:#FBF8F2}.ink-frame{stroke:#1E1C19;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.seal{stroke:#1E1C19}text{font-kerning:normal;text-rendering:optimizeLegibility}@media(prefers-color-scheme:dark){.bg{fill:#191816}.card{fill:#201E1B}.ink-frame{stroke:#F3EDE2}.seal{stroke:#F3EDE2}}</style>
+  <path d="M26 8 Q344 6.2 674 8 Q693 8 692 26 Q693.5 196 692 366 Q693 385 674 384 Q344 385.8 26 384 Q7 385 8 366 Q6.5 196 8 26 Q7 8 26 8Z" fill="var(--stock)" stroke="var(--ink)" stroke-width="3"/>
+
+  <text x="28" y="44" class="disp" font-size="24" fill="var(--ink)">ONE LOCKED SAFE ZONE PER TASK.</text>
+  <text x="28" y="68" font-size="14" font-weight="600" fill="var(--muted)">Stray edits bounce off the boundary; the task closes only when your check passes</text>
+
+  <!-- LEFT: STRAY ATTEMPTS BOUNCING OFF THE SHIELD WALL -->
+  <text x="28" y="106" class="disp" font-size="13" letter-spacing="1.4" fill="var(--badInk)">OUTSIDE THE TASK</text>
+
+  <g transform="translate(26, 120)">
+    <rect x="0" y="0" width="232" height="92" rx="14" fill="var(--card)" stroke="var(--badInk)" stroke-width="2.5"/>
+    <text x="16" y="30" class="mono" font-size="14.5" font-weight="700" fill="var(--ink)">package.json</text>
+    <text x="16" y="51" font-size="12.5" font-weight="600" fill="var(--muted)">Unrelated dependency edit</text>
+    <rect x="16" y="61" width="124" height="22" rx="6" fill="var(--badBg)"/>
+    <text x="78" y="76" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--badInk)">✗ BLOCKED LIVE</text>
+    <!-- Bounce arrow hitting shield -->
+    <path d="M236 46 H266 M258 37 L268 46 L258 55" fill="none" stroke="var(--badInk)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <g transform="translate(26, 232)">
+    <rect x="0" y="0" width="232" height="92" rx="14" fill="var(--card)" stroke="var(--badInk)" stroke-width="2.5"/>
+    <text x="16" y="30" class="mono" font-size="14.5" font-weight="700" fill="var(--ink)">test.skip(...)</text>
+    <text x="16" y="51" font-size="12.5" font-weight="600" fill="var(--muted)">Shortcut on failing test</text>
+    <rect x="16" y="61" width="124" height="22" rx="6" fill="var(--badBg)"/>
+    <text x="78" y="76" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--badInk)">✗ BLOCKED LIVE</text>
+    <path d="M236 46 H266 M258 37 L268 46 L258 55" fill="none" stroke="var(--badInk)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- VERTICAL FORGE BOUNDARY WALL -->
+  <line x1="306" x2="306" y1="96" y2="334" stroke="var(--forge)" stroke-width="5" stroke-dasharray="10 8" stroke-linecap="round"/>
+  <circle cx="306" cy="166" r="12" fill="var(--forge)"/>
+  <text x="306" y="171" text-anchor="middle" font-size="14" font-weight="900" fill="#FFF9F2">✕</text>
+  <circle cx="306" cy="278" r="12" fill="var(--forge)"/>
+  <text x="306" y="283" text-anchor="middle" font-size="14" font-weight="900" fill="#FFF9F2">✕</text>
+
+  <!-- RIGHT: LOCKED TASK SAFE ZONE -->
+  <g transform="translate(334, 96)">
+    <rect x="0" y="0" width="340" height="236" rx="18" fill="var(--zone)" stroke="var(--goodInk)" stroke-width="3"/>
+    <rect x="18" y="16" width="176" height="28" rx="8" fill="var(--goodBg)"/>
+    <text x="106" y="35" text-anchor="middle" class="disp" font-size="13" letter-spacing="1" fill="var(--goodInk)">LOCKED TASK · SAFE ZONE</text>
+
+    <!-- Allowed file card -->
+    <rect x="18" y="58" width="304" height="72" rx="12" fill="var(--card)" stroke="var(--rule)" stroke-width="2"/>
+    <text x="34" y="86" class="mono" font-size="15" font-weight="700" fill="var(--ink)">src/price.js</text>
+    <text x="34" y="110" font-size="13" font-weight="600" fill="var(--muted)">Fix negative-cents rounding</text>
+    <rect x="214" y="72" width="92" height="26" rx="7" fill="var(--goodBg)"/>
+    <text x="260" y="90" text-anchor="middle" font-size="12" font-weight="800" fill="var(--goodInk)">✓ Allowed</text>
+
+    <!-- Closing test gate -->
+    <rect x="18" y="144" width="304" height="72" rx="12" fill="var(--card)" stroke="var(--goodInk)" stroke-width="2.5"/>
+    <text x="34" y="172" class="mono" font-size="15" font-weight="700" fill="var(--ink)">npm test</text>
+    <text x="34" y="196" font-size="13" font-weight="700" fill="var(--goodInk)">Exit 0 required before closing</text>
+    <rect x="200" y="158" width="106" height="28" rx="7" fill="var(--goodBg)"/>
+    <text x="253" y="177" text-anchor="middle" font-size="12" font-weight="800" fill="var(--goodInk)">✓ Task closed</text>
+  </g>
+
+  <text x="28" y="362" font-size="12.5" font-weight="700" fill="var(--muted)">Illustrative preview · <tspan fill="var(--ink)">Works across Claude Code, Codex &amp; Antigravity with zero setup files to copy.</tspan></text>
+<g transform="translate(654 42) rotate(-6) translate(-21 -21) scale(0.328125)" aria-hidden="true"><g class="seal" stroke="#1E1C19" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M34 10 Q64 8 94 10 L118 34 Q120 64 118 94 L94 118 Q64 120 34 118 L10 94 Q8 64 10 34 Z" fill="#282522" stroke="none"/>
+    <path d="M68 10 L94 10 L118 34 L118 60 Z" fill="#C85A22" stroke="none"/>
+    <path d="M69 11 L117 59" fill="none" stroke="#1E1C19" stroke-width="4"/>
+    <circle cx="64" cy="65" r="39" fill="#DCE6F0" stroke="#1E1C19" stroke-width="4.5"/>
+    <path d="M64 26 V47 M30 85 L48 74 M98 85 L80 74" fill="none" stroke="#1E1C19" stroke-width="5.5"/>
+    <rect x="47" y="48" width="34" height="34" rx="6" fill="#F2AE49" stroke="#1E1C19" stroke-width="4.5"/>
+    <rect x="54" y="55" width="20" height="20" rx="3" fill="#FFE29A" stroke="none"/>
+    <path d="M34 10 Q64 8 94 10 L118 34 Q120 64 118 94 L94 118 Q64 120 34 118 L10 94 Q8 64 10 34 Z" fill="none"/>
+  </g></g></svg>

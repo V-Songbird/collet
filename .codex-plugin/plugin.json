@@ -1,7 +1,7 @@
 {
   "name": "collet",
   "version": "1.0.0",
-  "description": "Keeps your coding assistant inside one task with no setup files to copy: blocks stray edits and skipped tests live across Claude Code, Codex and Antigravity, links Foreman tasks, and waits until your check passes.",
+  "description": "Lock each coding chat inside one task until your test command passes: blocks out-of-scope edits and skipped tests live with zero setup files to copy across Claude Code, Codex and Antigravity.",
   "license": "MIT",
   "author": {
     "name": "Victor Villegas",
@@ -25,7 +25,7 @@
   "hooks": "./hooks/codex-hooks.json",
   "interface": {
     "displayName": "Collet",
-    "shortDescription": "Keep each chat inside one task and block shortcuts live",
+    "shortDescription": "Lock each chat inside one task until your check passes",
     "longDescription": "Locks your coding assistant to one open task with no setup files to copy into your project. Blocks out-of-scope edits and skipped tests live across Claude Code, Codex and Antigravity, links directly to Foreman tasks, lets you cancel an active task with a recorded reason, and waits until your acceptance check passes before calling work done.",
     "developerName": "Victor Villegas",
     "category": "Productivity",
@@ -34,6 +34,6 @@
     "composerIcon": "./assets/icon-on-light.png",
     "logo": "./assets/icon-on-light.png",
     "logoDark": "./assets/icon-on-dark.png",
-    "brandColor": "#3F8F4F"
+    "brandColor": "#C85A22"
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "collet",
   "version": "1.0.0",
-  "description": "Keeps your coding assistant inside one task with no setup files to copy: blocks stray edits and skipped tests live across Claude Code, Codex and Antigravity, links Foreman tasks, and waits until your check passes.",
+  "description": "Lock each coding chat inside one task until your test command passes: blocks out-of-scope edits and skipped tests live with zero setup files to copy across Claude Code, Codex and Antigravity.",
   "author": {
     "name": "Victor Villegas",
     "email": "victor.villegas@tuta.com"
