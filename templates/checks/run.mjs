@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { openTask } from '../state.mjs';
+import { discardedCheckIds, openTask } from '../state.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -52,8 +52,10 @@ if (live) {
   // One cache per pass, shared by every check: the source checks list the changes and read each
   // HEAD baseline once instead of once per check.
   const cache = new Map();
+  const discarded = discardedCheckIds(ROOT);
   for (const { file, module, broken } of await loadChecks()) {
     const id = module?.id ?? file.replace(/\.mjs$/, '');
+    if (file !== 'scope.mjs' && (discarded.has(id) || discarded.has(file))) continue;
     if (broken || typeof module.live !== 'function') {
       console.log(`skip ${id} — ${broken ?? 'no live check'}`);
       skipped += 1;
@@ -172,6 +174,8 @@ for (const { file, module, broken } of checks) {
 if (discarded.length) {
   writeFileSync(join(HERE, 'discarded.json'), JSON.stringify({ at: new Date().toISOString(), discarded }, null, 2));
   console.log(`\n${discarded.length} check(s) discarded — written to .collet/checks/discarded.json`);
+} else {
+  rmSync(join(HERE, 'discarded.json'), { force: true });
 }
 
 if (!checks.length) console.log('no checks in .collet/checks/ yet');

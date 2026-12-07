@@ -33,17 +33,24 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 import {
+  buildCloseReceipt,
+  clearTaskProof,
   COLLET,
   colletLedger,
   config as readConfig,
+  discardedCheckIds,
+  evaluateSteps,
   filled,
+  formatReceiptLines,
   HIDDEN_CHARACTERS,
   openTask,
+  recordCloseFailure,
+  taskRefusals,
   unseen,
 } from '../templates/state.mjs';
 import { expandScope } from '../templates/task.mjs';
 import * as builtinScope from '../templates/checks/scope.mjs';
-import { checkSource, liveSource } from '../templates/source.mjs';
+import { checkSource, liveDeletedTests, liveSource } from '../templates/source.mjs';
 import { allCatalogues, detectCatalogues, specsForCatalogue, zeroMountSpecs } from './catalogue.mjs';
 
 const PLUGIN_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -60,9 +67,10 @@ function usageText() {
     '  list    List all tasks in .collet/ledger.jsonl',
     '  widen   --add <path> --why <reason>',
     '  close   --left-out <text> --unverified <text>',
-    '  drop    --why <reason>',
-    '  check   [--live] [--strict] [--edition <id>]...',
-    '  help    Show this help',
+    '  drop        --why <reason>',
+    '  check       [--live] [--strict] [--edition <id>]...',
+    '  statusline  Compact one-line status for CLI status bars (silent when idle)',
+    '  help        Show this help',
     '',
     'Global flags:',
     '  --root <dir>   Target repository root (defaults to nearest .collet/ or .git, else cwd)',
@@ -213,8 +221,8 @@ function guardLog(root) {
   });
 }
 
-function recentDenials(root, limit = 3) {
-  return guardLog(root).filter((entry) => entry.reason).slice(-limit);
+function recentDenials(root, taskId = null, limit = 3) {
+  return taskRefusals(guardLog(root), taskId).slice(-limit);
 }
 
 function unfinishedCalls(root, id, limit = 3) {
@@ -355,16 +363,19 @@ async function loadScopeModule(root) {
   return builtinScope;
 }
 
-async function loadCustomChecks(root) {
+async function loadCustomChecks(root, { includeDiscarded = false } = {}) {
   const dir = join(root, COLLET, 'checks');
   if (!existsSync(dir)) return [];
+  const discarded = includeDiscarded ? new Set() : discardedCheckIds(root);
   const files = readdirSync(dir)
-    .filter((name) => name.endsWith('.mjs') && name !== 'run.mjs' && name !== 'scope.mjs')
+    .filter((name) => name.endsWith('.mjs') && name !== 'run.mjs' && name !== 'scope.mjs' && !discarded.has(name))
     .sort();
   const loaded = [];
   for (const file of files) {
     try {
       const mod = await import(pathToFileURL(join(dir, file)).href);
+      const id = mod?.id ?? file.replace(/\.mjs$/, '');
+      if (discarded.has(id)) continue;
       loaded.push({ file, module: mod });
     } catch (error) {
       loaded.push({ file, broken: String(error.message) });
@@ -556,11 +567,47 @@ async function runLiveChecks(root, task, { strict = false, editions = [] } = {})
     }
   }
 
+  // 4. Net test-deletion check against HEAD (shares `cache` with liveSource).
+  if (!seenIds.has('deleted-test') && !removed.includes('deleted-test')) {
+    const delResult = liveDeletedTests({ root, cache, detailed: true });
+    if (delResult.skipped === true) {
+      skipped += 1;
+      summary.push(`skip deleted-test — ${delResult.reason}`);
+      if (strict) {
+        findings.push(
+          makeFinding({
+            ok: false,
+            code: 'CHECK_SKIPPED',
+            file: '.',
+            line: 1,
+            message: `deleted-test: ${delResult.reason}`,
+            fix_hint: 'Ensure Git and a committed HEAD are available so live checks can compare against HEAD.',
+          })
+        );
+      }
+    } else if (delResult.fires) {
+      failed += 1;
+      summary.push(`fail deleted-test — ${delResult.reason}`);
+      findings.push(
+        makeFinding({
+          ok: false,
+          code: delResult.code ?? 'SOURCE_DELETED_TEST',
+          file: delResult.file ?? '.',
+          line: delResult.line ?? 1,
+          message: delResult.reason,
+          fix_hint: delResult.fix_hint ?? 'Restore the deleted test(s) and fix the failure instead of deleting coverage.',
+        })
+      );
+    } else {
+      summary.push(`ok   deleted-test — ${delResult.reason}`);
+    }
+  }
+
   const ok = failed === 0 && (!strict || skipped === 0);
   return { ok, failed, skipped, findings, summary };
 }
 
-function runAdmissionChecks(root, { editions = [] } = {}) {
+async function runAdmissionChecks(root, { editions = [] } = {}) {
   const settings = readConfig(root) ?? {};
   const cfgEditions = editions.length
     ? editions
@@ -571,6 +618,7 @@ function runAdmissionChecks(root, { editions = [] } = {}) {
   const selected = catalogues.length ? catalogues : allCatalogues();
   const findings = [];
   const summary = [];
+  const customAdmitted = [];
   const tmp = mkdtempSync(join(tmpdir(), 'collet-admit-'));
   try {
     for (const cat of selected) {
@@ -611,10 +659,125 @@ function runAdmissionChecks(root, { editions = [] } = {}) {
         }
       }
     }
+
+    // Also admit project custom checks in `.collet/checks/*.mjs` directly in Zero-Mount.
+    const checksDir = join(root, COLLET, 'checks');
+    if (existsSync(checksDir)) {
+      const allFixtures = readdirSync(checksDir).filter((name) => name.endsWith('.json') && name !== 'discarded.json');
+      const customChecks = await loadCustomChecks(root, { includeDiscarded: true });
+      const discarded = [];
+      for (const { file, module: mod, broken } of customChecks) {
+        const id = mod?.id ?? file.replace(/\.mjs$/, '');
+        if (broken || typeof mod?.check !== 'function') {
+          const why = broken ?? 'no check() export';
+          summary.push(`FAIL ${id} — could not load: ${why}`);
+          discarded.push({ id, why });
+          findings.push(
+            makeFinding({
+              ok: false,
+              code: 'ADMISSION_FAILED',
+              file: `.collet/checks/${file}`,
+              line: 1,
+              message: `${id}: could not load (${why})`,
+              fix_hint: `Export a synchronous check() function from .collet/checks/${file}.`,
+            })
+          );
+          continue;
+        }
+        const violations = allFixtures.filter((name) => name.startsWith(`${id}.violation`));
+        const nearMisses = allFixtures.filter((name) => name.startsWith(`${id}.nearmiss`));
+        if (!violations.length || !nearMisses.length) {
+          summary.push(`FAIL ${id} — needs at least one .violation and one .nearmiss fixture`);
+          discarded.push({ id, why: 'no fixture pair' });
+          findings.push(
+            makeFinding({
+              ok: false,
+              code: 'ADMISSION_FAILED',
+              file: `.collet/checks/${file}`,
+              line: 1,
+              message: `${id}: needs at least one .violation and one .nearmiss fixture`,
+              fix_hint: `Add ${id}.violation.json and ${id}.nearmiss.json under .collet/checks/.`,
+            })
+          );
+          continue;
+        }
+        const problems = [];
+        for (const [names, expectation] of [
+          [violations, true],
+          [nearMisses, false],
+        ]) {
+          for (const name of names) {
+            let fixture;
+            try {
+              fixture = JSON.parse(readFileSync(join(checksDir, name), 'utf8'));
+            } catch (error) {
+              problems.push(`${name} does not parse: ${String(error.message)}`);
+              continue;
+            }
+            const fixtureRoot = mkdtempSync(join(tmpdir(), 'collet-custom-'));
+            try {
+              const setup = fixture.setup ?? [];
+              const entries = Array.isArray(setup)
+                ? setup.map((p) => [p, '// fixture\n'])
+                : Object.entries(setup);
+              for (const [p, content] of entries) {
+                mkdirSync(dirname(join(fixtureRoot, p)), { recursive: true });
+                writeFileSync(join(fixtureRoot, p), content, 'utf8');
+              }
+              let result;
+              try {
+                result = mod.check({ root: fixtureRoot, task: fixture.task, call: fixture.call });
+              } catch (error) {
+                problems.push(`${name} threw: ${String(error.message)}`);
+                continue;
+              }
+              if (Boolean(result?.fires) !== expectation) {
+                problems.push(
+                  expectation
+                    ? `${name} did not fire (a violation it misses is not a check)`
+                    : `${name} fired (${result?.reason}) — a near miss it catches is a false alarm`
+                );
+              }
+            } finally {
+              rmSync(fixtureRoot, { recursive: true, force: true });
+            }
+          }
+        }
+        if (problems.length) {
+          summary.push(`FAIL ${id} — ${problems.join('; ')}`);
+          discarded.push({ id, why: problems });
+          findings.push(
+            makeFinding({
+              ok: false,
+              code: 'ADMISSION_FAILED',
+              file: `.collet/checks/${file}`,
+              line: 1,
+              message: `${id}: ${problems.join('; ')}`,
+              fix_hint: `Fix .collet/checks/${file} or its fixtures until every violation fires and every near miss stays silent.`,
+            })
+          );
+        } else {
+          customAdmitted.push(id);
+          summary.push(`ok   ${id} — ${violations.length} violation(s) caught, ${nearMisses.length} near miss(es) left alone`);
+        }
+      }
+      const discardedPath = join(checksDir, 'discarded.json');
+      if (discarded.length) {
+        writeFileSync(discardedPath, JSON.stringify({ at: new Date().toISOString(), discarded }, null, 2), 'utf8');
+      } else {
+        rmSync(discardedPath, { force: true });
+      }
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
-  return { ok: findings.length === 0, findings, summary, editions: selected.map((c) => c.id) };
+  return {
+    ok: findings.length === 0,
+    findings,
+    summary,
+    editions: selected.map((c) => c.id),
+    custom_checks: customAdmitted,
+  };
 }
 
 export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
@@ -901,12 +1064,20 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
           human: 'no task open — live anti-shortcut checks stay active; scope enforcement starts when a task is opened',
         });
       }
-      const denials = recentDenials(root);
+      const denials = recentDenials(root, task.id);
       const unfinished = unfinishedCalls(root, task.id);
+      const evaluated = evaluateSteps(root, task);
       const human = [describeTask(task)];
+      if (evaluated.steps.length) {
+        const icon = (s) => (s === 'verified' ? '[x]' : s === 'failed' ? '[!]' : s === 'stale' ? '[~]' : '[ ]');
+        human.push(`  steps:  ${evaluated.steps.map((s) => `${icon(s.status)} ${s.command} (${s.status})`).join(' · ')}`);
+      }
       if (denials.length) {
         human.push(`\n  last ${denials.length} refusal(s):`);
-        for (const line of denials) human.push(`    ${line.at?.slice(0, 19) ?? ''}  ${line.reason}`);
+        for (const line of denials) {
+          const where = line.call ? ` [${line.call}]` : '';
+          human.push(`    ${line.at?.slice(0, 19) ?? ''}${where}  ${line.reason}`);
+        }
       }
       if (unfinished.length) {
         human.push(`\n  ${unfinished.length} guard call(s) did not finish, so the host may have run them unjudged:`);
@@ -921,10 +1092,45 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
           task,
           editions: detected,
           refuse_out_of_scope_writes: settings.refuse_out_of_scope_writes !== false,
+          steps: evaluated.steps,
+          tree_digest: evaluated.state.digest,
+          changed_files: evaluated.state.changedFiles,
+          partial_runs: evaluated.partial_runs,
+          close_failures: evaluated.close_failures,
           denials,
           unfinished,
         },
         human,
+      });
+    }
+
+    case 'statusline': {
+      if (!task || existsSync(join(root, COLLET, 'off'))) {
+        if (args.json) {
+          return succeed(true, {
+            code: 'NO_OPEN_TASK',
+            file: '.collet/ledger.jsonl',
+            line: 1,
+            message: '',
+            extra: { statusline: '' },
+          });
+        }
+        return 0;
+      }
+      const evaluated = evaluateSteps(root, task);
+      const verifiedCount = evaluated.steps.filter((s) => s.status === 'verified').length;
+      const hasStale = evaluated.steps.some((s) => s.status === 'stale');
+      const hasFailed = evaluated.steps.some((s) => s.status === 'failed');
+      const stateTag = hasFailed ? 'failed' : hasStale ? 'stale' : verifiedCount === evaluated.steps.length && evaluated.steps.length > 0 ? 'verified' : 'pending';
+      const blockedCount = taskRefusals(guardLog(root), task.id).length;
+      const line = `collet ${task.id} · ${verifiedCount}/${evaluated.steps.length} steps (${stateTag})${blockedCount ? ` · ${blockedCount} blocked` : ''}`;
+      return succeed(args.json, {
+        code: 'OK',
+        file: '.collet/ledger.jsonl',
+        line: tasks.length || 1,
+        message: line,
+        extra: { statusline: line, task_id: task.id, verified: verifiedCount, total: evaluated.steps.length, state: stateTag, blocked: blockedCount },
+        human: line,
       });
     }
 
@@ -1043,6 +1249,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
       entry.closed = new Date().toISOString().slice(0, 10);
       writeLedger(root, tasks);
       rmSync(join(root, COLLET, 'handoff.md'), { force: true });
+      clearTaskProof(root);
       pruneGuardLog(root, entry.id);
       return succeed(args.json, {
         code: 'OK',
@@ -1097,6 +1304,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
           message: `Live checks failed. Task ${task.id} stays open.`,
           fix_hint: 'Resolve the failing live checks before closing.',
         });
+        recordCloseFailure(root, task.id, first.code, first.message);
         if (!args.json) {
           for (const line of checked.summary) process.stdout.write(`${line}\n`);
         }
@@ -1122,6 +1330,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
       });
       if (run.status !== 0) {
         const output = args.json ? `${run.stdout ?? ''}${run.stderr ?? ''}`.trim().slice(-2000) : undefined;
+        recordCloseFailure(root, task.id, 'ACCEPT_FAILED', `accept command failed (exit ${run.status ?? 'null'})`);
         return fail(args.json, 1, {
           code: 'ACCEPT_FAILED',
           file: '.collet/ledger.jsonl',
@@ -1132,11 +1341,14 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
         });
       }
 
+      const allGuardEntries = guardLog(root);
       const entry = tasks.filter((item) => item.status === 'in_progress').pop();
+      const receipt = buildCloseReceipt(root, entry, allGuardEntries);
       entry.status = 'done';
       entry.left_out = args.leftOut;
       entry.unverified = args.unverified;
       entry.closed = new Date().toISOString().slice(0, 10);
+      entry.proof = receipt;
       writeLedger(root, tasks);
 
       if (!entry.foreman) {
@@ -1152,10 +1364,14 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
       }
 
       rmSync(join(root, COLLET, 'handoff.md'), { force: true });
-      const judgedAny = guardLog(root).some((item) => item.start && item.task === entry.id);
+      clearTaskProof(root);
+      const judgedAny = allGuardEntries.some((item) => item.start && item.task === entry.id);
       pruneGuardLog(root, entry.id);
 
-      const human = [`task ${entry.id} closed. Nothing changed outside its files, and the accept command exited 0.`];
+      const human = [
+        `task ${entry.id} closed. Nothing changed outside its files, and the accept command exited 0.`,
+        ...formatReceiptLines(receipt),
+      ];
       if (!judgedAny) {
         human.push('\n  The guard judged no call during this task, so its hooks may not be running in this host.');
         human.push('  The checks at close ran; no write or command was checked before it happened.');
@@ -1169,7 +1385,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
         file: '.collet/ledger.jsonl',
         line: tasks.length || 1,
         message: `task ${entry.id} closed.`,
-        extra: { task: entry, guard_judged: judgedAny, findings: [] },
+        extra: { task: entry, proof: receipt, guard_judged: judgedAny, findings: [] },
         human,
       });
     }
@@ -1219,7 +1435,7 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
         });
       }
 
-      const admitted = runAdmissionChecks(root, { editions });
+      const admitted = await runAdmissionChecks(root, { editions });
       if (!admitted.ok) {
         const first = admitted.findings[0];
         return fail(args.json, 1, {
@@ -1229,15 +1445,15 @@ export async function main(argv = process.argv.slice(2), cwd = process.cwd()) {
           message: first.message,
           fix_hint: first.fix_hint,
           findings: admitted.findings,
-          extra: { editions: admitted.editions },
+          extra: { editions: admitted.editions, custom_checks: admitted.custom_checks },
         });
       }
       return succeed(args.json, {
         code: 'OK',
         file: '.',
         line: 1,
-        message: `All checks admitted (${admitted.editions.join(', ')}).`,
-        extra: { editions: admitted.editions, findings: [] },
+        message: `All checks admitted (${[...admitted.editions, ...admitted.custom_checks].join(', ')}).`,
+        extra: { editions: admitted.editions, custom_checks: admitted.custom_checks, findings: [] },
         human: admitted.summary,
       });
     }

@@ -36,10 +36,10 @@ function fixturePath(glob) {
     .replace(/\*\*\//g, '').replace(/\*/g, 'fixture');
 }
 
-test('the twelve source classes prove their original plain-source fixture pairs', () => {
+test('the thirteen source classes prove their original plain-source fixture pairs', () => {
   const root = project();
-  assert.equal(edition.classes.length, 12);
-  assert.equal(new Set(edition.classes.map((entry) => entry.id)).size, 12);
+  assert.equal(edition.classes.length, 13);
+  assert.equal(new Set(edition.classes.map((entry) => entry.id)).size, 13);
   for (const entry of edition.classes) {
     assert.equal(typeof entry.fixtures.violation, 'string', entry.id);
     assert.equal(typeof entry.fixtures.nearMiss, 'string', entry.id);

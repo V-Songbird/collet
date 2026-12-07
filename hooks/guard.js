@@ -16,7 +16,8 @@ import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readdirSync
 import { isAbsolute, join, relative, resolve } from 'node:path';
 
 import { zeroMountSpecs } from '../scripts/catalogue.mjs';
-import { checkSource, parseApplyPatch } from '../templates/source.mjs';
+import { checkDeletedTests, checkSource, parseApplyPatch } from '../templates/source.mjs';
+import { discardedCheckIds } from '../templates/state.mjs';
 import { COLLET, config, disabled, host, mounted, PLUGIN_ROOT, projectModule, readEvent, root } from './lib.js';
 
 const SCOPE = 'scope.mjs';
@@ -74,6 +75,8 @@ async function judged(dir, task, call) {
   const strict = settings[REFUSE_OUTSIDE] !== false;
   let outside = null;
   const seenIds = new Set();
+  const files = callFiles(dir, call);
+  const harnessOnly = files.length > 0 && files.every((rel) => rel === COLLET || rel.startsWith(`${COLLET}/`));
 
   if (task) {
     // 1. Scope check (project copy if mounted, else plugin fallback).
@@ -94,19 +97,24 @@ async function judged(dir, task, call) {
         }
       }
     }
+  }
 
-    // 2. Project custom checks in `.collet/checks/*.mjs` (if any).
+  // 2. Project custom checks in `.collet/checks/*.mjs` (always-on unless authoring .collet/ between tasks, excluding discarded.json).
+  if (!(!task && harnessOnly)) {
+    const discarded = discardedCheckIds(dir);
     for (const file of customCheckFiles(dir)) {
+      if (discarded.has(file)) continue;
       const check = await projectModule(dir, join('checks', file));
       if (typeof check?.check !== 'function') continue;
       const id = check.id ?? file.replace(/\.mjs$/, '');
-      seenIds.add(id);
+      if (discarded.has(id)) continue;
       let result;
       try {
         result = check.check({ root: dir, task, call });
       } catch {
         continue; // a check that throws must not stop the session, nor the checks after it
       }
+      if (!result?.skipped) seenIds.add(id);
       if (result?.fires) {
         return { refused: { file, id, reason: result.reason, harness: result.harness === true }, outside: null };
       }
@@ -114,8 +122,7 @@ async function judged(dir, task, call) {
   }
 
   // 3. Always-on Zero-Mount plugin anti-shortcut checks across all 3 hosts.
-  if (SOURCE_TOOLS.has(call.tool)) {
-    const files = callFiles(dir, call);
+  if (SOURCE_TOOLS.has(call.tool) && !(!task && harnessOnly)) {
     if (files.length) {
       const editions = Array.isArray(settings.editions) ? settings.editions.filter((id) => typeof id === 'string') : [];
       const enabled = Array.isArray(settings.enabled_checks) ? settings.enabled_checks.filter((id) => typeof id === 'string') : [];
@@ -137,6 +144,20 @@ async function judged(dir, task, call) {
         if (result?.fires) {
           return {
             refused: { file: `${spec.id}.mjs`, id: spec.id, reason: result.reason, harness: false },
+            outside: null,
+          };
+        }
+      }
+      if (!seenIds.has('deleted-test') && !removed.includes('deleted-test')) {
+        let deleted = null;
+        try {
+          deleted = checkDeletedTests({ root: dir, call, detailed: true });
+        } catch {
+          deleted = null;
+        }
+        if (deleted?.fires) {
+          return {
+            refused: { file: 'deleted-test.mjs', id: 'deleted-test', reason: deleted.reason, harness: false },
             outside: null,
           };
         }
@@ -237,13 +258,14 @@ if (!disabled(dir)) {
   earlier = task ? cutShort(dir, task.id) : [];
   if (task) {
     // Written before any check runs: a guard cut short from here on leaves a start with no finish.
-    record(dir, { start: RUN, task: task.id, tool: call.tool, call: described(call) });
+    const target = described(call);
+    record(dir, { start: RUN, task: task.id, tool: call.tool, call: target });
     ({ refused, outside } = await judged(dir, task, call));
-    record(dir, { finish: RUN, ...(refused && { task: task.id, check: refused.id, tool: call.tool, reason: refused.reason }) });
+    record(dir, { finish: RUN, ...(refused && { task: task.id, check: refused.id, tool: call.tool, reason: refused.reason, call: target }) });
   } else {
     ({ refused, outside } = await judged(dir, null, call));
     if (refused && existsSync(join(dir, COLLET))) {
-      record(dir, { finish: RUN, check: refused.id, tool: call.tool, reason: refused.reason });
+      record(dir, { finish: RUN, check: refused.id, tool: call.tool, reason: refused.reason, call: described(call) });
     }
   }
 }

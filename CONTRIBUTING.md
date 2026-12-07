@@ -42,8 +42,10 @@ hooks/
 ├── hooks.json           # Claude Code event wiring
 ├── codex-hooks.json     # Codex event wiring
 ├── guard.js             # the 3-host write and anti-shortcut guard
+├── post-tool.js         # records verification runs and Antigravity user_markdown receipts
 ├── session-start.js     # puts the open task into a session
-└── handoff.js           # writes the handoff before compaction
+├── handoff.js           # writes the handoff before compaction
+└── stop.js              # blocks premature turn completion when an open task has unclosed changes
 scripts/                 # collet.mjs (plugin CLI), mount.mjs and catalogue.mjs
 └── git-hooks/           # the commit gates and the README nav check
 templates/               # runtime modules used by collet.mjs and hooks, and optional mount copies

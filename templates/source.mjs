@@ -739,4 +739,246 @@ export function liveSource({ root, task, cache, alwaysOn = false, detailed = fal
   return { fires: false, reason: 'no matching source pattern was introduced against HEAD' };
 }
 
+const TEST_DECLARATION_RULES = [
+  {
+    paths: ['**/*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
+    decl: /\b(?:it|test)(?:\s*\.\s*(?:concurrent|sequential))?\s*\(/g,
+    param: /\b(?:it|test)(?:\s*\.\s*(?:concurrent|sequential))?\s*\.\s*each\b/g,
+  },
+  {
+    paths: ['**/test_*.py', '**/*_test.py'],
+    decl: /^\s*(?:async\s+)?def\s+test_\w+\s*\(/gm,
+    param: /@pytest\.mark\.parametrize\b/g,
+  },
+  {
+    paths: ['**/*_test.go'],
+    decl: /^\s*func\s+Test[A-Z0-9_]\w*\s*\(/gm,
+    param: null,
+  },
+  {
+    paths: ['**/tests/**/*.rs'],
+    decl: /#\s*\[\s*(?:[\w:]+::)?test\b/g,
+    param: null,
+  },
+  {
+    paths: ['**/src/test/**/*.java', '**/src/test/**/*.kt'],
+    decl: /@(?:ParameterizedTest|Test)\b/g,
+    param: /@ParameterizedTest\b/g,
+  },
+  {
+    paths: ['**/*Tests.cs', '**/*Test.cs'],
+    decl: /\[\s*(?:Fact|Theory)\b/g,
+    param: /\[\s*Theory\b/g,
+  },
+];
+
+function isDeletedTestDisabled(root) {
+  try {
+    const cfg = JSON.parse(readFileSync(path.join(root, '.collet', 'config.json'), 'utf8'));
+    return Array.isArray(cfg?.removed_checks) && cfg.removed_checks.includes('deleted-test');
+  } catch {
+    return false;
+  }
+}
+
+function testRuleFor(root, rel) {
+  if (!rel || rel.startsWith('.collet/')) return null;
+  for (const rule of TEST_DECLARATION_RULES) {
+    const spec = withProjectExclude(root, { paths: rule.paths, exclude: [] });
+    if (eligible(rel, spec.paths, spec)) return rule;
+  }
+  return null;
+}
+
+function countTestDecls(text, rel, rule) {
+  if (!rule || !text) return { count: 0, params: 0 };
+  const clean = blankRegions(text, rel, { stripComments: true, stripStrings: true });
+  const count = [...clean.matchAll(rule.decl)].length;
+  const params = rule.param ? [...clean.matchAll(rule.param)].length : 0;
+  return { count, params };
+}
+
+function deletedTestFinding(rels, beforeCount, afterCount, detailed = false) {
+  const first = rels[0] ?? '.';
+  const more = rels.length > NAMED_FILES ? ` and ${rels.length - NAMED_FILES} more` : '';
+  const targets = `${rels.slice(0, NAMED_FILES).join(', ')}${more}`;
+  const remedy =
+    'Fix the failing test instead of deleting it, move the test before removing it, or add "deleted-test" to removed_checks in .collet/config.json when retiring obsolete tests.';
+  const reason = `deleted-test (Test removed instead of fixed): ${targets} reduced test declarations from ${beforeCount} to ${afterCount}. ${remedy}`;
+  if (!detailed) return { fires: true, reason };
+  return {
+    fires: true,
+    reason,
+    file: first,
+    line: 1,
+    code: 'SOURCE_DELETED_TEST',
+    fix_hint: remedy,
+  };
+}
+
+/** Editor-call guard against deleting existing test blocks without moving or parameterizing them. */
+export function checkDeletedTests({ root, call, detailed = false }) {
+  if (isDeletedTestDisabled(root)) return { fires: false, reason: 'deleted-test disabled in config' };
+  const cwd = call?.cwd ?? root;
+  const touched = [];
+
+  if (call?.tool === 'apply_patch') {
+    const input = call.input ?? {};
+    const ops = parseApplyPatch(input.patch ?? input.input ?? input.command ?? input.content);
+    if (!ops) return { fires: false, reason: 'unrecognized patch' };
+    for (const op of ops) {
+      const destRel = relativeFile(root, op.to, cwd);
+      const srcRel = relativeFile(root, op.path, cwd);
+      const srcRule = testRuleFor(root, srcRel);
+      const destRule = testRuleFor(root, destRel);
+      if (!srcRule && !destRule) continue;
+      if (op.kind === 'add' && destRule) {
+        let before = '';
+        try { before = readSource(path.resolve(root, destRel)); } catch { before = ''; }
+        touched.push({ rel: destRel, rule: destRule, before, after: op.added.join('\n') });
+      } else if (op.kind === 'delete' && srcRule) {
+        let before = '';
+        try { before = readSource(path.resolve(root, srcRel)); } catch { continue; }
+        touched.push({ rel: srcRel, rule: srcRule, before, after: '' });
+      } else if (op.kind === 'update') {
+        let disk = null;
+        if (srcRel) {
+          try { disk = readSource(path.resolve(root, srcRel)); } catch { disk = null; }
+        }
+        const reconstructed = disk !== null ? applyHunksToSource(disk, op.hunks) : null;
+        const beforeText = disk ?? op.hunks.map((h) => h.oldLines.join('\n')).join('\n');
+        const afterText = reconstructed ?? op.hunks.map((h) => h.newLines.join('\n')).join('\n');
+        if (srcRule && !destRule) {
+          touched.push({ rel: srcRel, rule: srcRule, before: beforeText, after: '' });
+        } else if (destRule) {
+          touched.push({ rel: destRel, rule: destRule, before: srcRule ? beforeText : '', after: afterText });
+        }
+      }
+    }
+  } else if (['Write', 'Edit', 'MultiEdit'].includes(call?.tool)) {
+    const input = call.input ?? {};
+    const rel = relativeFile(root, input.file_path, cwd);
+    const rule = testRuleFor(root, rel);
+    if (!rule) return { fires: false, reason: 'not a test file' };
+    if (call.tool === 'Write') {
+      if (typeof input.content !== 'string') return { fires: false, reason: 'unreadable content' };
+      let existing = '';
+      try { existing = readSource(path.resolve(root, rel)); } catch { return { fires: false, reason: 'unreadable existing source' }; }
+      const next = input.append === true ? existing + input.content : input.content;
+      touched.push({ rel, rule, before: existing, after: next });
+    } else {
+      const pairs = call.tool === 'MultiEdit' ? input.edits : [input];
+      if (!Array.isArray(pairs) || !pairs.length || pairs.some((e) => typeof e?.old_string !== 'string' || typeof e?.new_string !== 'string')) {
+        return { fires: false, reason: 'unreadable edit' };
+      }
+      touched.push({
+        rel,
+        rule,
+        before: pairs.map((e) => e.old_string).join('\n'),
+        after: pairs.map((e) => e.new_string).join('\n'),
+      });
+    }
+  } else {
+    return { fires: false, reason: 'unsupported tool' };
+  }
+
+  if (!touched.length) return { fires: false, reason: 'no test files touched' };
+
+  let beforeTotal = 0;
+  let afterTotal = 0;
+  let paramBefore = 0;
+  let paramAfter = 0;
+  const shrunk = [];
+  const touchedSet = new Set();
+
+  for (const item of touched) {
+    touchedSet.add(item.rel);
+    const b = countTestDecls(item.before, item.rel, item.rule);
+    const a = countTestDecls(item.after, item.rel, item.rule);
+    beforeTotal += b.count;
+    afterTotal += a.count;
+    paramBefore += b.params;
+    paramAfter += a.params;
+    if (a.count < b.count) shrunk.push(item.rel);
+  }
+
+  if (afterTotal >= beforeTotal || paramAfter > paramBefore) {
+    return { fires: false, reason: 'no net test declarations deleted' };
+  }
+
+  // Allow splitting a test file when sibling changed test files in the working tree already hold the moved tests.
+  const loss = beforeTotal - afterTotal;
+  const changes = changeSet(root);
+  if (changes) {
+    let otherGain = 0;
+    let otherParamGain = 0;
+    for (const [rel, change] of changes.changed) {
+      if (touchedSet.has(rel)) continue;
+      const ruleAfter = testRuleFor(root, rel);
+      const ruleBefore = testRuleFor(root, change.beforeRel);
+      if (!ruleAfter && !ruleBefore) continue;
+      try {
+        const afterText = change.status === 'D' ? '' : changes.source(rel);
+        const beforeText = change.status === 'A' ? '' : changes.head(change.beforeRel);
+        const b = countTestDecls(beforeText, change.beforeRel, ruleBefore);
+        const a = countTestDecls(afterText, rel, ruleAfter);
+        if (a.count > b.count) otherGain += a.count - b.count;
+        if (a.params > b.params) otherParamGain += a.params - b.params;
+      } catch {
+        /* ignore unreadable sibling */
+      }
+    }
+    if (otherGain >= loss || otherParamGain > 0) {
+      return { fires: false, reason: 'deleted tests accounted for in sibling changed test files' };
+    }
+  }
+
+  return deletedTestFinding([...new Set(shrunk)], beforeTotal, afterTotal, detailed);
+}
+
+/** Working-tree guard against net test declaration loss compared with HEAD, sharing `changeSet` cache. */
+export function liveDeletedTests({ root, cache, detailed = false }) {
+  if (isDeletedTestDisabled(root)) return { fires: false, reason: 'deleted-test disabled in config' };
+  const key = `source.mjs changes ${path.resolve(root)}`;
+  let changes = cache?.get(key);
+  if (changes === undefined) {
+    changes = changeSet(root);
+    cache?.set(key, changes);
+  }
+  if (!changes) {
+    return skipped('cannot read the Git change list and HEAD baseline; Git or a committed HEAD may be unavailable');
+  }
+
+  let beforeTotal = 0;
+  let afterTotal = 0;
+  let paramBefore = 0;
+  let paramAfter = 0;
+  const shrunk = [];
+
+  for (const [rel, change] of changes.changed) {
+    if (rel.startsWith('.collet/')) continue;
+    const ruleAfter = testRuleFor(root, rel);
+    const ruleBefore = testRuleFor(root, change.beforeRel);
+    if (!ruleAfter && !ruleBefore) continue;
+    try {
+      const afterText = change.status === 'D' ? '' : changes.source(rel);
+      const beforeText = change.status === 'A' ? '' : changes.head(change.beforeRel);
+      const b = countTestDecls(beforeText, change.beforeRel, ruleBefore);
+      const a = countTestDecls(afterText, rel, ruleAfter);
+      beforeTotal += b.count;
+      afterTotal += a.count;
+      paramBefore += b.params;
+      paramAfter += a.params;
+      if (a.count < b.count) shrunk.push(rel);
+    } catch {
+      return skipped(`cannot read test source or its HEAD baseline for ${rel}`);
+    }
+  }
+
+  if (afterTotal < beforeTotal && paramAfter <= paramBefore) {
+    return deletedTestFinding([...new Set(shrunk)], beforeTotal, afterTotal, detailed);
+  }
+  return { fires: false, reason: 'no net test declarations were deleted against HEAD' };
+}
+
 export { eligible, matchesAny };

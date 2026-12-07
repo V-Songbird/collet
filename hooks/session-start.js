@@ -25,8 +25,23 @@ import { join } from 'node:path';
 
 import { COLLET, config, cutShort, emit, fileText, finished, HIDDEN_REPORT, listsClaims, mounted, PLUGIN_ROOT, projectModule, readEvent, root, started, withoutHidden } from './lib.js';
 
-const dir = root(readEvent());
-if (!mounted(dir)) process.exit(0); // not a collet project, or switched off: stay out of the way
+const event = readEvent();
+const isAntigravity = process.argv[2] === 'antigravity';
+const reply = (text) => {
+  if (isAntigravity) {
+    process.stdout.write(
+      JSON.stringify(text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {})
+    );
+    return;
+  }
+  emit('SessionStart', text);
+};
+
+const dir = root(event);
+if (!mounted(dir)) {
+  if (isAntigravity) reply('');
+  process.exit(0); // not a collet project, or switched off: stay out of the way
+}
 
 // Runs the host stopped at its timeout, read before this run marks itself: they are reported below.
 const lastStart = cutShort(dir, 'session-start');
@@ -36,6 +51,7 @@ const run = started(dir, 'session-start');
 const state = await projectModule(dir, 'state.mjs');
 if (!state) {
   finished(dir, 'session-start', run);
+  if (isAntigravity) reply('');
   process.exit(0);
 }
 
@@ -129,7 +145,7 @@ if (lastStart) {
   lines.push(`The previous session start began at ${lastStart.at} and did not finish, so that session may have started without this context.`);
 }
 
-emit('SessionStart', lines.join('\n'));
+reply(lines.join('\n'));
 // Each is reported once: this run's own mark replaced the last start's, and the handoff's goes now.
 if (lastHandoff) finished(dir, 'handoff', lastHandoff.run);
 finished(dir, 'session-start', run);

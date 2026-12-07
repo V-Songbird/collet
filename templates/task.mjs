@@ -26,7 +26,19 @@ import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-import { COLLET, colletLedger, config, filled, HIDDEN_CHARACTERS, openTask, unseen } from './state.mjs';
+import {
+  buildCloseReceipt,
+  clearTaskProof,
+  COLLET,
+  colletLedger,
+  config,
+  filled,
+  formatReceiptLines,
+  HIDDEN_CHARACTERS,
+  openTask,
+  recordCloseFailure,
+  unseen,
+} from './state.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const STATE = join(ROOT, '.collet');
@@ -574,6 +586,7 @@ switch (command) {
     console.log(`running checks: node ${checks.join(' ')}`);
     const checked = spawnSync(process.execPath, checks, { cwd: ROOT, stdio: 'inherit' });
     if (checked.status !== 0) {
+      recordCloseFailure(ROOT, task.id, 'LIVE_CHECKS_FAILED', 'Live checks failed');
       console.error(`\nLive checks failed. Task ${task.id} stays open.`);
       console.error('Resolve failed or unavailable checks reported above before closing; the accept command was not run.');
       process.exit(1);
@@ -582,15 +595,19 @@ switch (command) {
     console.log(`\nrunning accept command: ${task.accept}`);
     const run = spawnSync(task.accept, { cwd: ROOT, shell: true, stdio: 'inherit' });
     if (run.status !== 0) {
+      recordCloseFailure(ROOT, task.id, 'ACCEPT_FAILED', `accept command failed (exit ${run.status ?? 'null'})`);
       console.error(`accept command failed (exit ${run.status ?? 'null'}). Task ${task.id} stays open.`);
       process.exit(1);
     }
 
+    const allGuardEntries = guardLog();
     const entry = tasks.filter((item) => item.status === 'in_progress').pop();
+    const receipt = buildCloseReceipt(ROOT, entry, allGuardEntries);
     entry.status = 'done';
     entry.left_out = args.leftOut;
     entry.unverified = args.unverified;
     entry.closed = new Date().toISOString().slice(0, 10);
+    entry.proof = receipt;
     writeLedger(tasks);
 
     // A linked task's unchecked claims belong in the Foreman entry's `unverified:` note lines, so
@@ -608,10 +625,12 @@ switch (command) {
     // The handoff described a task that is now finished. Left behind, it is stated at every
     // future session start as if the work were still open.
     rmSync(HANDOFF, { force: true });
+    clearTaskProof(ROOT);
     reportUnjudged(entry.id);
     pruneGuardLog(entry.id);
 
     console.log(`task ${entry.id} closed. Nothing changed outside its files, and the accept command exited 0.`);
+    for (const line of formatReceiptLines(receipt)) console.log(line);
     // Printed for the session to run: the planning tool owns its records, so nothing is written there.
     if (entry.foreman) {
       const step = JSON.stringify({ id: entry.foreman, status: 'awaiting_acceptance', commit: '<commit sha>' });
@@ -638,6 +657,7 @@ switch (command) {
     entry.closed = new Date().toISOString().slice(0, 10);
     writeLedger(tasks);
     rmSync(HANDOFF, { force: true });
+    clearTaskProof(ROOT);
     pruneGuardLog(entry.id);
     console.log(`task ${entry.id} dropped (${entry.dropped_why}).`);
     break;

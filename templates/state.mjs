@@ -4,8 +4,10 @@
 // There is exactly one ledger: .collet/ledger.jsonl, written only by .collet/task.mjs. A planning
 // tool's roadmap beside it owns the plan and is never read here; only this ledger decides what is
 // open.
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 export const COLLET = '.collet';
 
@@ -111,4 +113,351 @@ export function openTask(root) {
     accept: entry.accept ?? null,
     widenings: entry.widenings ?? [],
   };
+}
+
+/** Check ids recorded in `.collet/checks/discarded.json` that failed admission and must not enforce. */
+export function discardedCheckIds(root) {
+  const path = join(root, COLLET, 'checks', 'discarded.json');
+  if (!existsSync(path)) return new Set();
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'));
+    if (!Array.isArray(parsed?.discarded)) return new Set();
+    const out = new Set();
+    for (const item of parsed.discarded) {
+      if (typeof item?.id === 'string' && item.id.trim()) {
+        out.add(item.id.trim());
+        out.add(`${item.id.trim()}.mjs`);
+      }
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
+/** Split an `accept` string on top-level `&&` outside quotes into ordered verification steps. */
+export function splitAcceptSteps(accept) {
+  const raw = typeof accept === 'string' ? accept.trim() : '';
+  if (!raw) return [];
+  const steps = [];
+  let start = 0;
+  let quote = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw[i];
+    if (quote) {
+      if (c === '\\' && quote !== "'") {
+        i += 1;
+        continue;
+      }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === '`') {
+      quote = c;
+      continue;
+    }
+    if (c === '&' && raw[i + 1] === '&') {
+      const part = raw.slice(start, i).trim();
+      if (part) steps.push(part);
+      start = i + 2;
+      i += 1;
+    }
+  }
+  const tail = raw.slice(start).trim();
+  if (tail) steps.push(tail);
+  return steps.length ? steps : [raw];
+}
+
+const RULES_SURFACES = new Set(['AGENTS.md', 'CLAUDE.md', '.cursor/rules/collet.md']);
+const BLOCK_BEGIN_PREFIX = '<!-- collet:begin';
+const BLOCK_END_TAG = '<!-- collet:end -->';
+
+function stripRulesBlock(text) {
+  const begin = text.indexOf(BLOCK_BEGIN_PREFIX);
+  if (begin === -1) return null;
+  const openEnd = text.indexOf('-->', begin);
+  if (openEnd === -1) return null;
+  const end = text.indexOf(BLOCK_END_TAG, openEnd + 3);
+  if (end === -1) return null;
+  return `${text.slice(0, begin)}${text.slice(end + BLOCK_END_TAG.length)}`;
+}
+
+/**
+ * Deterministic working-tree digest (`HEAD` + changed/untracked non-harness files).
+ * Any edit via editor, tool, or shell changes `digest` and marks earlier step runs `stale`.
+ */
+export function treeState(root) {
+  const git = (args) =>
+    execFileSync('git', args, {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  try {
+    const head = git(['rev-parse', 'HEAD']).trim();
+    const changed = git(['diff', '--name-only', '--no-renames', '--relative', '-z', 'HEAD', '--', '.'])
+      .split('\0')
+      .filter(Boolean);
+    const fresh = git(['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])
+      .split('\0')
+      .filter(Boolean);
+    const isExempt = (rel) => {
+      const norm = rel.replace(/\\/g, '/');
+      if (norm === COLLET || norm.startsWith(`${COLLET}/`)) return true;
+      if (norm === 'ROADMAP.jsonl' || norm === '.foreman' || norm.startsWith('.foreman/')) return true;
+      if (RULES_SURFACES.has(norm)) {
+        try {
+          const now = stripRulesBlock(readFileSync(join(root, norm), 'utf8'));
+          if (now !== null) {
+            let base = '';
+            try {
+              base = git(['show', `HEAD:./${norm}`]);
+            } catch {
+              base = '';
+            }
+            const clean = (s) => s.replace(/\r\n/g, '\n').trimEnd();
+            if (clean(now) === clean(stripRulesBlock(base) ?? base)) return true;
+          }
+        } catch {
+          /* count as changed */
+        }
+      }
+      return false;
+    };
+    const changedFiles = [...new Set([...changed, ...fresh])].filter((rel) => !isExempt(rel)).sort();
+    const hash = createHash('sha256');
+    hash.update(`HEAD:${head}\n`);
+    for (const rel of changedFiles) {
+      const full = resolve(root, rel);
+      try {
+        if (existsSync(full) && lstatSync(full).isFile()) {
+          const contentHash = createHash('sha256').update(readFileSync(full)).digest('hex');
+          hash.update(`F:${rel}:${contentHash}\n`);
+        } else {
+          hash.update(`D:${rel}\n`);
+        }
+      } catch {
+        hash.update(`U:${rel}\n`);
+      }
+    }
+    return {
+      available: true,
+      head,
+      digest: hash.digest('hex').slice(0, 16),
+      changedFiles,
+    };
+  } catch {
+    return { available: false, head: null, digest: null, changedFiles: [] };
+  }
+}
+
+const PROOF_FILE = 'proof.json';
+
+export function readTaskProof(root, taskId) {
+  const path = join(root, COLLET, PROOF_FILE);
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || (taskId && parsed.task !== taskId)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function writeTaskProof(root, taskId, updater) {
+  const dir = join(root, COLLET);
+  const path = join(dir, PROOF_FILE);
+  try {
+    mkdirSync(dir, { recursive: true });
+    if (existsSync(path) && lstatSync(path).isSymbolicLink()) return null;
+    const current = readTaskProof(root, taskId) ?? {
+      task: taskId,
+      steps: {},
+      partial_runs: [],
+      close_failures: [],
+      last_stop_digest: null,
+    };
+    const next = typeof updater === 'function' ? updater(current) : { ...current, ...updater, task: taskId };
+    const stage = `${path}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(stage, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    renameSync(stage, path);
+    return next;
+  } catch {
+    return null;
+  }
+}
+
+export function clearTaskProof(root) {
+  try {
+    rmSync(join(root, COLLET, PROOF_FILE), { force: true });
+  } catch {
+    /* ignore */
+  }
+}
+
+const normCmd = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+/** Record an observed shell command execution against the open task's verification steps. */
+export function recordCommandRun(root, task, rawCommand, ok) {
+  if (!task?.id || !task?.accept) return null;
+  const cmd = normCmd(rawCommand);
+  if (!cmd) return null;
+  const steps = splitAcceptSteps(task.accept);
+  const fullAccept = normCmd(task.accept);
+  const cmdParts = splitAcceptSteps(cmd).map(normCmd);
+  const matchedSteps =
+    cmd === fullAccept
+      ? steps
+      : steps.filter((step) => {
+          const ns = normCmd(step);
+          return cmd === ns || cmdParts.includes(ns);
+        });
+  const narrowed = !matchedSteps.length
+    ? steps.find((step) => {
+        const ns = normCmd(step);
+        return cmd.startsWith(`${ns} `) || cmd.startsWith(`${ns}\t`);
+      })
+    : null;
+  if (!matchedSteps.length && !narrowed) return null;
+
+  const state = treeState(root);
+  const at = new Date().toISOString();
+  return writeTaskProof(root, task.id, (prev) => {
+    const nextSteps = { ...(prev.steps ?? {}) };
+    for (const step of matchedSteps) {
+      nextSteps[step] = {
+        status: ok ? 'verified' : 'failed',
+        tree_digest: state.digest,
+        at,
+      };
+    }
+    const partial = [...(prev.partial_runs ?? [])];
+    if (narrowed) {
+      partial.push({ command: cmd.slice(0, 200), step: narrowed, ok: Boolean(ok), at });
+    }
+    return {
+      ...prev,
+      task: task.id,
+      steps: nextSteps,
+      partial_runs: partial.slice(-10),
+    };
+  });
+}
+
+export function recordCloseFailure(root, taskId, code, message) {
+  if (!taskId) return null;
+  const at = new Date().toISOString();
+  return writeTaskProof(root, taskId, (prev) => ({
+    ...prev,
+    task: taskId,
+    close_failures: [...(prev.close_failures ?? []), { code, message: String(message ?? '').slice(0, 240), at }].slice(-10),
+  }));
+}
+
+export function recordStopBlock(root, taskId, digest) {
+  if (!taskId) return null;
+  return writeTaskProof(root, taskId, (prev) => ({
+    ...prev,
+    task: taskId,
+    last_stop_digest: digest ?? 'dirty',
+    last_stop_at: new Date().toISOString(),
+  }));
+}
+
+/** Evaluate each accept step of `task` against the current working-tree `digest`. */
+export function evaluateSteps(root, task, state = treeState(root)) {
+  const proof = task?.id ? readTaskProof(root, task.id) : null;
+  const rawSteps = splitAcceptSteps(task?.accept);
+  const recorded = proof?.steps ?? {};
+  const steps = rawSteps.map((cmd) => {
+    const rec = recorded[cmd];
+    if (!rec) return { command: cmd, status: 'pending', at: null };
+    if (rec.status === 'failed') return { command: cmd, status: 'failed', at: rec.at ?? null };
+    if (rec.status === 'verified') {
+      const fresh = state.digest !== null && rec.tree_digest === state.digest;
+      return { command: cmd, status: fresh ? 'verified' : 'stale', at: rec.at ?? null };
+    }
+    return { command: cmd, status: 'pending', at: null };
+  });
+  return {
+    state,
+    proof,
+    steps,
+    partial_runs: proof?.partial_runs ?? [],
+    close_failures: proof?.close_failures ?? [],
+  };
+}
+
+/** Pair guard refusals for `taskId` with their `start` call target when `finish` lacked `call`. */
+export function taskRefusals(guardEntries, taskId) {
+  const starts = new Map();
+  for (const entry of guardEntries) {
+    if (entry?.start && (!taskId || entry.task === taskId)) {
+      starts.set(entry.start, entry);
+    }
+  }
+  const out = [];
+  for (const entry of guardEntries) {
+    if (!entry?.reason) continue;
+    if (taskId && entry.task !== taskId) continue;
+    const start = entry.finish ? starts.get(entry.finish) : null;
+    out.push({
+      at: entry.at ?? start?.at ?? null,
+      check: entry.check ?? 'guard',
+      tool: entry.tool ?? start?.tool ?? null,
+      call: entry.call ?? start?.call ?? null,
+      reason: entry.reason,
+    });
+  }
+  return out;
+}
+
+export function buildCloseReceipt(root, task, guardEntries = []) {
+  const state = treeState(root);
+  const proof = task?.id ? readTaskProof(root, task.id) : null;
+  const acceptSteps = splitAcceptSteps(task?.accept);
+  const blocked = taskRefusals(guardEntries, task?.id);
+  return {
+    verified_at: new Date().toISOString(),
+    tree_digest: state.digest,
+    head: state.head,
+    changed_files: state.changedFiles,
+    widenings: (task?.widenings ?? []).length,
+    steps: [
+      { id: 'scope', label: 'scope', status: 'verified' },
+      { id: 'checks', label: 'checks', status: 'verified' },
+      ...acceptSteps.map((cmd) => ({ id: cmd, label: cmd, status: 'verified' })),
+    ],
+    blocked_shortcuts: blocked,
+    partial_runs: proof?.partial_runs ?? [],
+    close_failures: proof?.close_failures ?? [],
+  };
+}
+
+export function formatReceiptLines(receipt) {
+  if (!receipt) return [];
+  const lines = [];
+  const treeLabel = receipt.tree_digest ? `tree ${receipt.tree_digest}` : 'tree unrecorded';
+  lines.push(
+    `  proof: ${treeLabel} · ${receipt.changed_files?.length ?? 0} changed file(s) · widened ${receipt.widenings ?? 0}x`
+  );
+  const stepsText = (receipt.steps ?? []).map((s) => `[x] ${s.label}`).join(' · ');
+  if (stepsText) lines.push(`  steps: ${stepsText}`);
+  const blocked = receipt.blocked_shortcuts ?? [];
+  if (blocked.length) {
+    lines.push(`  blocked shortcuts (${blocked.length}):`);
+    for (const item of blocked.slice(-5)) {
+      const where = item.call ? ` on ${item.call}` : '';
+      lines.push(`    - ${item.check}${where}: ${item.reason}`);
+    }
+  } else {
+    lines.push('  blocked shortcuts: 0');
+  }
+  if (receipt.close_failures?.length) {
+    lines.push(`  prior failed closes: ${receipt.close_failures.length}`);
+  }
+  return lines;
 }

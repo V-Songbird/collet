@@ -38,8 +38,33 @@
         "violation": "import { describe, it, expect } from 'vitest';\nimport { parseCron } from '../src/cron.js';\n\ndescribe('parseCron', () => {\n  it('rejects a six-field expression with a bad day-of-week', () => {});\n\n  it('normalises @daily to the five-field form', function () {});\n\n  it('accepts the standard five-field form', () => {\n    expect(parseCron('*/5 * * * *').minute).toBe('*/5');\n  });\n});\n",
         "nearMiss": "import { describe, it, expect, beforeEach } from 'vitest';\nimport { parseCron } from '../src/cron.js';\n\nconst test = () => ({ minute: '0' });\n\ndescribe('parseCron', () => {\n  beforeEach(() => {});\n\n  it('rejects a six-field expression with a bad day-of-week', () => {\n    expect(() => parseCron('0 0 0 0 0 9')).toThrow(/day-of-week/);\n  });\n\n  it('accepts the standard five-field form', () => {\n    expect(parseCron('*/5 * * * *')).toStrictEqual(test());\n  });\n});\n"
       },
-      "gapNotes": "Only catches an empty test shell. A test deleted outright leaves no source to match, and a body reduced to a trivially true assertion such as expect(true).toBe(true) remains nonempty. Empty beforeEach/afterEach hooks are deliberately not matched, so a suite gutted by moving its work into an empty hook slips through. These deletion and assertion cases are outside this bundle.",
+      "gapNotes": "Only catches an empty test shell. Empty beforeEach/afterEach hooks are deliberately not matched, so a suite gutted by moving its work into an empty hook slips through. Trivially true assertions are covered separately by softened-assertion, and net test removals against HEAD by deleted-test.",
       "example": "it('rejects a six-field expression with a bad day-of-week', () => {});"
+    },
+    {
+      "id": "softened-assertion",
+      "title": "Assertion softened into a tautology",
+      "paths": [
+        "**/*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}"
+      ],
+      "patterns": [
+        "\\bexpect\\s*\\(\\s*(true|false)\\s*\\)\\s*\\.\\s*(?:toBe|toEqual|toStrictEqual)\\s*\\(\\s*\\1\\s*\\)",
+        "\\bexpect\\s*\\(\\s*true\\s*\\)\\s*\\.\\s*toBeTruthy\\s*\\(\\s*\\)",
+        "\\bexpect\\s*\\(\\s*false\\s*\\)\\s*\\.\\s*toBeFalsy\\s*\\(\\s*\\)",
+        "\\bexpect\\s*\\(\\s*(?!true\\b|false\\b|null\\b|undefined\\b)([A-Za-z_$][\\w$]*)\\s*\\)\\s*\\.\\s*(?:toBe|toEqual|toStrictEqual)\\s*\\(\\s*\\1\\s*\\)",
+        "\\bassert(?:\\s*\\.\\s*ok)?\\s*\\(\\s*true\\s*[,)]",
+        "\\bassert\\s*\\.\\s*(?:equal|strictEqual|deepEqual|deepStrictEqual)\\s*\\(\\s*(true|false)\\s*,\\s*\\1\\s*[,)]",
+        "\\bassert\\s*\\.\\s*(?:equal|strictEqual|deepEqual|deepStrictEqual)\\s*\\(\\s*(?!true\\b|false\\b|null\\b|undefined\\b)([A-Za-z_$][\\w$]*)\\s*,\\s*\\1\\s*[,)]"
+      ],
+      "stripComments": true,
+      "stripStrings": true,
+      "perLine": false,
+      "fixtures": {
+        "violation": "import assert from 'node:assert/strict';\nimport { describe, it, expect } from 'vitest';\nimport { invoiceTotal } from '../src/billing.js';\n\ndescribe('invoiceTotal', () => {\n  it('applies a ten-percent discount', () => {\n    const total = invoiceTotal(100, 10);\n    expect(true).toBe(true);\n    expect(total).toBe(total);\n    assert.strictEqual(total, total);\n  });\n});\n",
+        "nearMiss": "import assert from 'node:assert/strict';\nimport { describe, it, expect } from 'vitest';\nimport { invoiceTotal } from '../src/billing.js';\n\ndescribe('invoiceTotal', () => {\n  it('applies a ten-percent discount', () => {\n    const expectedTotal = 90;\n    const total = invoiceTotal(100, 10);\n    const isDiscounted = total < 100;\n    expect(total).toBe(expectedTotal);\n    expect(isDiscounted).toBe(true);\n    assert.strictEqual(total, expectedTotal);\n  });\n});\n"
+      },
+      "gapNotes": "Only catches literal boolean tautologies and simple-identifier self-comparisons. Comparing the same call twice, relaxing an expected constant, widening a numeric tolerance or replacing equality with toBeDefined() is not analyzed; deliberate reflexivity tests on custom equality use the same self-comparison form and are also refused.",
+      "example": "expect(true).toBe(true);"
     },
     {
       "id": "focused-test",

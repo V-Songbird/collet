@@ -37,7 +37,11 @@ test('every hook command names a script that exists', () => {
   const scripts = [];
   const each = (events, script) => {
     assert.ok(events && Object.keys(events).length, 'a hook file has no events');
-    for (const groups of Object.values(events)) for (const group of groups) for (const hook of group.hooks) scripts.push(script(hook));
+    for (const groups of Object.values(events)) {
+      for (const group of groups) {
+        for (const hook of Array.isArray(group.hooks) ? group.hooks : [group]) scripts.push(script(hook));
+      }
+    }
   };
   each(json('hooks/hooks.json').hooks, (hook) => hook.args?.[0]?.replace('${CLAUDE_PLUGIN_ROOT}/', ''));
   each(json(json('.codex-plugin/plugin.json').hooks).hooks, (hook) => /^node "\$\{PLUGIN_ROOT\}\/([^"]+)"/.exec(hook.command)?.[1]);

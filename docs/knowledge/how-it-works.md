@@ -4,8 +4,10 @@ summary: "How Collet keeps a session inside one task: running directly from the 
 related_files:
   - README.md
   - hooks/guard.js
+  - hooks/post-tool.js
   - hooks/session-start.js
   - hooks/handoff.js
+  - hooks/stop.js
   - scripts/collet.mjs
   - scripts/mount.mjs
   - templates/task.mjs
@@ -41,6 +43,7 @@ Collet runs directly from the installed plugin via `scripts/collet.mjs` with no 
 | Cancel an active task with a reason | `node "<plugin root>/scripts/collet.mjs" drop --why "<reason>" [--json]` |
 | Prove the checks still catch what they claim | `node "<plugin root>/scripts/collet.mjs" check [--json]` |
 | Check the working tree against the open task | `node "<plugin root>/scripts/collet.mjs" check --live --strict [--json]` |
+| Print a one-line CLI status bar summary | `node "<plugin root>/scripts/collet.mjs" statusline` |
 
 These two go to the assistant:
 
@@ -57,14 +60,16 @@ Collet runs directly from the installed plugin without copying template scripts 
 
 - **Finished is not an opinion.** Closing runs the accept command itself. A non-zero exit leaves the task open.
 - **Out-of-scope edits are refused live by default.** While a task is open, the guard blocks writes outside the task's allowed files right away (`refuse_out_of_scope_writes` defaults to `true`). Setting `refuse_out_of_scope_writes` to `false` in `.collet/config.json` switches to warn-only mode, letting writes proceed with a note and failing at `close`. The harness's own files and anti-shortcut checks refuse either way.
-- **Anti-shortcut checks stay always on across all three hosts.** Live source checks from all six language bundles run directly from the plugin on Claude Code (`Write`, `Edit`, `MultiEdit`), Codex (`apply_patch`), and Antigravity (`write_file`, `edit_file`, and legacy file tools), even when no task is open (unless `.collet/off` is present).
+- **Anti-shortcut checks stay always on across all three hosts.** Live source checks from all six language bundles—plus net test-deletion checks against `HEAD` and any admitted custom checks in `.collet/checks/*.mjs`—run directly from the plugin on Claude Code (`Write`, `Edit`, `MultiEdit`), Codex (`apply_patch`), and Antigravity (`write_file`, `edit_file`, and legacy file tools), even when no task is open (unless `.collet/off` is present).
+- **Premature completion stops at turn end.** While an open task has unclosed working-tree changes, `Stop` (plus `TaskCompleted` on Claude Code and `SubagentStop` on Codex) holds completion once per working-tree digest until `close` runs, while staying silent when no task is open or on read-only follow-up turns.
+- **Verification steps track the current working tree.** Observed shell runs of an open task's accept steps are sealed to the Git working-tree digest; any later edit marks earlier test runs `stale`, and `close` records a proof receipt with verified steps, blocked shortcut targets and prior failed close attempts.
 - **The guard reads what it can read with certainty.** File tools, Codex patches and these shell forms: redirects, `cp`, `mv`, `rm`, `tee`, `sed -i` and the common PowerShell cmdlets. It also reads `rm -rf` on a directory.
 - **JavaScript, TypeScript, Python and Rust imports expand the list.** Name the module that owns the behaviour, and Collet adds its relative imports (`import`/`require`, Python `from .mod import …` and Rust `mod name;`), one level deep, with a reason for each. It stops after 12 added files, so check a module with more imports yourself. For other languages, derive the scope by reading the code.
 - **Covered means caught.** Every check ships with a planted mistake and a near miss, a lookalike it must leave alone. A failed pair is reported and never counted as coverage.
 - **Closing needs the scope held and the command green.** It first checks the changed files against the task, including untracked ones, against the Git baseline, then runs the accept command. Either half failing leaves the task open, and a check that cannot run also prevents closing.
 - **Dropping ends a task cleanly.** When priorities change, `drop --why "<reason>"` closes the active task as dropped in `.collet/ledger.jsonl` without requiring a passing accept command.
 
-With hooks active, Claude Code and Codex receive the open task at startup, guard recognized writes across all three hosts, and write a handoff before compaction so a compacted session keeps the open task. Antigravity wires the write and anti-shortcut guard; `collet.mjs status` (and an optional rules block) provides task context.
+With hooks active, Claude Code, Codex and Antigravity receive the open task at startup, guard recognized writes, track verification step runs on open tasks and block premature turn completion while unclosed changes stand; Claude Code and Codex also write a handoff before compaction so a compacted session keeps the open task, and Antigravity renders an inline summary card when open-task verification state changes.
 
 ## Private records and Collet's own writes
 
@@ -74,7 +79,7 @@ A write under `docs/tasks/`, `docs/decisions/`, `docs/knowledge/private/` or `do
 
 ## Optional repository mount
 
-Most projects need no repository mount: Collet runs directly from the installed plugin via `scripts/collet.mjs`. Run `scripts/mount.mjs` only when you explicitly want committed `.collet/` scripts, an `AGENTS.md` rules block, custom project checks in `.collet/checks/`, or Claude Code `permissions.ask` rules.
+Most projects need no repository mount: Collet runs directly from the installed plugin via `scripts/collet.mjs`, including custom project checks in `.collet/checks/*.mjs` admitted with `collet.mjs check`. Run `scripts/mount.mjs` only when you explicitly want committed `.collet/` template scripts, an `AGENTS.md` rules block, or Claude Code `permissions.ask` rules.
 
 Ask the session to open a task or mount the harness using your host's invocation:
 
@@ -142,7 +147,7 @@ Built-in language bundles catch patterns that weaken the command that finishes a
 
 | Language | Checks | Detected at the project root by any of |
 | --- | --- | --- |
-| JavaScript and TypeScript | 11, plus 1 opt-in | `package.json`, `tsconfig.json` or a lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`) |
+| JavaScript and TypeScript | 12, plus 1 opt-in | `package.json`, `tsconfig.json` or a lockfile (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`) |
 | Python | 8 | `pyproject.toml`, `requirements.txt`, `setup.cfg`, `tox.ini` or a lockfile (`uv.lock`, `poetry.lock`, `pdm.lock`) |
 | Go | 5 | `go.mod`, `go.sum` or `go.work` |
 | Rust | 7 | `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` |
@@ -161,7 +166,7 @@ To copy the detected language checks into a mounted project's `.collet/checks/` 
 node scripts/mount.mjs "<project-directory>" --accept "npm test" --checks
 ```
 
-It selects every language detected at the project root, proves each example pair before writing, then runs the pairs in the mounted project. A failed pair exits non-zero. Failures are recorded in `.collet/checks/discarded.json`, which does not disable a check. If no supported bundle is detected, mounting with `--checks` refuses before writing anything.
+It selects every language detected at the project root, proves each example pair before writing, then runs the pairs in the mounted project. A failed pair exits non-zero. Failures are recorded in `.collet/checks/discarded.json`, which keeps failed custom checks out of live enforcement until they pass admission. If no supported bundle is detected, mounting with `--checks` refuses before writing anything.
 
 The optional mount takes these options:
 
