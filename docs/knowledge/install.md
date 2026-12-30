@@ -1,91 +1,59 @@
 ---
 type: knowledge
-summary: "How to install Collet in Claude Code, Codex and Antigravity, check that it worked and update it to a new release."
+summary: "Collet is retired: how to load the last version from a copy, and how to remove an older install."
 related_files:
   - README.md
   - .claude-plugin/plugin.json
   - plugin.json
 ---
 
-# Install and update Collet
+# Install or remove Collet
 
-This page says how to install Collet on each host, how to tell it worked and how to move to a new release. The short form is in the README, under [Install](../../README.md#install).
-
-Every host needs Node.js 22 or later and Git. Your project needs a Git repository with one commit, for Collet's diffs.
+Collet is retired. It gets no updates, and the marketplace that installed it is no longer available.
 
 ## Claude Code
 
-You need Claude Code 2.1.323 or later.
+You need Claude Code 2.1.323 or later, Node.js 22 or later, and Git. Your project must be a Git repository with at least one commit.
 
-Inside Claude Code, run:
+In a terminal, run:
 
-```text
-/plugin marketplace add V-Songbird/foundry
-/plugin install collet@foundry
+```shell
+git clone https://github.com/V-Songbird/collet.git
+claude --plugin-dir ./collet
 ```
 
-Then start a new session.
-
-To check that it worked, run `claude plugin list` in a terminal. The list names `collet`.
+This loads Collet for that session only. To check that it worked, run `claude --plugin-dir ./collet plugin list`. The list names `collet@inline`.
 
 ## Codex
 
-You need a Codex host with plugin support.
-
-In a terminal, run:
-
-```text
-codex plugin marketplace add V-Songbird/foundry
-codex plugin add collet@foundry
-```
-
-Open `/hooks` in Codex CLI and trust the plugin's `SessionStart`, `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop` and `SubagentStop` hooks. A changed hook registration needs another review; a changed hook script does not. See [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks). Then start a new Codex session.
-
-To check that it worked, run `codex plugin list --marketplace foundry` in a terminal. The list names `collet`.
+Codex installed Collet from the marketplace that is no longer available. No other way to install it in Codex has been tested.
 
 ## Antigravity
 
-You need the Antigravity CLI. It has no marketplace for third-party plugins, so you install from a copy of the Foundry repository. Replace `<path-to-clone>` with a folder of your choice.
-
-In a terminal, run:
+You need the Antigravity CLI, Node.js 22 or later, and Git. In a terminal, run:
 
 ```shell
-git clone --recurse-submodules https://github.com/V-Songbird/foundry.git <path-to-clone>
-agy plugin install <path-to-clone>/collet
+git clone https://github.com/V-Songbird/collet.git
+agy plugin install ./collet
 agy plugin list
 ```
 
-Then start a new conversation.
-
-To check that it worked, run `agy plugin list`. It names `collet`.
+Then start a new conversation. The list names `collet` when it worked. The package was checked with `agy plugin validate` on 2026-12-29, but not installed again this way.
 
 ## Update
 
-### Claude Code
+There are no more versions.
 
-In Claude Code, run these. Then start a new session:
+## Remove an older install
 
-```text
-/plugin marketplace update foundry
-/plugin update collet@foundry
-```
-
-### Codex
-
-In Codex, run these. Then start a new session. A changed hook stays off until you trust it again in `/hooks`:
-
-```text
-codex plugin marketplace upgrade
-codex plugin remove collet@foundry
-codex plugin add collet@foundry
-```
-
-### Antigravity
-
-In Antigravity, run these. Then start a new conversation:
+If you installed Collet from the Foundry marketplace in Claude Code, run this in a terminal:
 
 ```shell
-git -C <path-to-clone> pull
-git -C <path-to-clone> submodule update --init
-agy plugin install <path-to-clone>/collet
+claude plugin uninstall collet@foundry
+```
+
+In Codex, run:
+
+```shell
+codex plugin remove collet@foundry
 ```
